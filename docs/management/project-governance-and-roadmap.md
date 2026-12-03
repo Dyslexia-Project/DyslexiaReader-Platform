@@ -63,9 +63,22 @@ flowchart TD
 | **React Upload Studio, Diff Chips & PWA (`#66`)** | A | C | I | I | I | **R** | C | C | C |
 | **Spring Boot Document Router & JWT Sync (`#67`)** | A | I | C | C | I | C | **R** | C | C |
 | **Atomic Quotas, `Idempotency-Key` & Usage (`#68`)** | A | I | I | I | C | C | C | **R** | C |
-| **Linux & macOS Ports, 3-OS CI & Staging (`#69`–`#72`)** | A | I | C | C | C | C | C | I | **R** |
+| **Three-OS CI, packaging and staging (#69, #72)** | A | I | C | C | C | C | C | I | **R** |
 
 ---
+
+### Named owners for the next iteration
+
+These assignments take precedence over the generic role numbers above. Keep one assignee per work item on the project board and link the implementation PR from either repository.
+
+| Work item | Owner | Review and acceptance |
+| --- | --- | --- |
+| #64 Handwriting ML | Andrei | Agree one example response with the API owner first. Demonstrate literal transcription and report error rate, latency and cost on held-out English and Romanian samples. |
+| #70 Linux port | Apor | QA installs a build on the declared distribution and display server. Demonstrate offline region capture, OCR and reading. |
+| #71 macOS port | Maria | Build on the existing English capture/OCR implementation. QA checks permission handling, cancellation and offline reading of Romanian text with diacritics on a Mac. |
+| Business validation following #60 | Lucian | With UX, record repeat use, a campus buyer's response to a priced pilot and the unit-cost assumptions that changed. Ask the faculty sponsor about the Erasmus+ consortium. |
+
+The QA owner maintains the three-OS build matrix and release checks. The Windows and backend leads should agree owners for #65 (cloud playback) and #68 (quotas) during sprint planning, allowing Apor and Andrei to focus on their new work.
 
 ## 4. Quantified Project Risk Register & Mitigation Plan
 
