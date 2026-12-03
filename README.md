@@ -22,23 +22,9 @@ The platform handles accounts, synchronized preferences, and hosted services. Lo
 
 ## Business model
 
-The business model targets sustainable revenue from hosted services, with pricing informed by customer needs and operating costs.
+The offline desktop reader is free. The first proposed sale is an eight-week supported campus pilot at EUR 500. Test annual campus renewals and individual cloud subscriptions using measured usage and support costs. Grants would finance eligible development and educational evaluation activities.
 
-Start by validating a subscription for premium cloud voices with a monthly allowance. Profile sync can be a free account feature or part of the paid offer; determine that through customer interviews and pricing tests. Institutional plans for schools or teams are a later hypothesis.
-
-Avoid unlimited cloud speech until usage and provider costs are understood. Track paid conversion, recurring revenue, churn, usage per subscriber, and contribution margin:
-
-```text
-Contribution per subscriber = net subscription revenue
-                            - cloud speech costs
-                            - payment processing costs
-                            - variable hosting and support costs
-
-Break-even subscribers = fixed monthly operating costs
-                       / positive contribution per subscriber
-```
-
-Use measured costs and explicitly labeled assumptions in the university business case. Profitability is an objective to validate, not a current claim. Do not fund the service by selling captured text or screenshots.
+The [business plan](docs/business/business-case-and-profitability.md) covers the pilot offer, proposed prices, cost scenarios, first-year sales example and funding routes for a Romanian university team.
 
 ## Web experience
 

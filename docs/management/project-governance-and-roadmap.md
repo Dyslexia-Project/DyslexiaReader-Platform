@@ -63,9 +63,30 @@ flowchart TD
 | **React Upload Studio, Diff Chips & PWA (`#66`)** | A | C | I | I | I | **R** | C | C | C |
 | **Spring Boot Document Router & JWT Sync (`#67`)** | A | I | C | C | I | C | **R** | C | C |
 | **Atomic Quotas, `Idempotency-Key` & Usage (`#68`)** | A | I | I | I | C | C | C | **R** | C |
-| **Linux & macOS Ports, 3-OS CI & Staging (`#69`–`#72`)** | A | I | C | C | C | C | C | I | **R** |
+| **Three-OS CI, packaging and staging (#69, #72)** | A | I | C | C | C | C | C | I | **R** |
 
 ---
+
+### Named owners for the next iteration
+
+These assignments take precedence over the generic role numbers above. Keep one assignee per work item on the project board and link the implementation PR from either repository.
+
+| Work item | Owner | Review and acceptance |
+| --- | --- | --- |
+| `#62` Upload Studio UX & HCI Study | Diana (`@dianabuzescu`) | Deliver upload studio wireframes, EN/RO dyslexic error rules, and 6–8 participant usability notes alongside Lucian. |
+| `#63` Win32 File Import & PKCE | Juan/Pedro (`@26juan12`) | Deliver Desktop `Ctrl+O` (`.txt`/`.pdf`/`.docx`), `Ctrl+Shift+H` handwriting snip hook, and local loopback PKCE auth callback. |
+| `#64` Handwriting ML | Andrei (`@andrei833`) | Agree one example response with the API owner first. Demonstrate literal transcription and report error rate, latency and cost on held-out English and Romanian samples. |
+| `#66` React Studio & Quota Views | `@Batval05` | Deliver React Document & Handwriting Upload Studio UI, interactive word-diff chips, and account/quota views aligned with `document-extract-v1`. |
+| `#67` Spring Boot Router & Sync | `@ciuii` | Deliver `/api/v1/documents/extract` (`PDFBox`/`POI`/`ml-service` proxy), JWT auth validation, and `ETag` profile sync (`412` conflict handling). |
+| `#69` Multi-Service CI & Staging | Arthur (`@Andreescu-Arthur`) | Wire multi-service Docker Compose (`ml-service`), cross-repo JSON schema checks, Testcontainers isolation, and staging deployment. |
+| `#70` Linux port | Apor (`@AporSz`) | QA installs a build on the declared distribution and display server. Demonstrate offline region capture, OCR and reading. |
+| `#71` macOS port | Maria (`@alle13`) | Build on the existing English capture/OCR implementation. QA checks permission handling, cancellation and offline reading of Romanian text with diacritics on a Mac. |
+| `#60`/`#61` Done + Pilot validation | Lucian (`@lucianpopescu688`) | `#60` and `#61` merged. With Diana (`#62`), record repeat use, a campus buyer's or clinic's response to a priced pilot, and verified unit costs. Ask the faculty sponsor about the Erasmus+ consortium. |
+
+**Wave 2 unassigned follow-ups (assign after Day-1 items integrate):**
+- `#65` Desktop Cloud TTS wiring (Windows lead follow-up after `#63` or Lucian)
+- `#68` Cloud TTS & OCR Quota Metering / `Idempotency-Key` (Backend follow-up after `#67` by `@ciuii` or `@andrei833`)
+- `#72` Windows `Inno Setup` installer, Web PWA & 3-OS release matrix (QA & Web follow-up by `@Andreescu-Arthur` + `@Batval05`)
 
 ## 4. Quantified Project Risk Register & Mitigation Plan
 
