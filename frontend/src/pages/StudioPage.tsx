@@ -408,9 +408,9 @@ export function StudioPage() {
 
   return (
     <div style={{ padding: '24px', maxWidth: '1100px', margin: '0 auto', fontFamily: 'system-ui, sans-serif' }}>
-      <h1 style={{ marginTop: 0, marginBottom: '6px' }}>
-        Document & Handwriting Upload Studio
-      </h1>
+    <h1 style={{ marginTop: 0, marginBottom: '10px', fontSize: '28px', lineHeight: 1.2 }}>
+  Document &amp; Handwriting Upload Studio
+</h1>
       <p style={{ marginTop: 0, color: '#475569', marginBottom: '20px' }}>
         Upload photos of handwritten notes, worksheets, PDFs, Word documents, or plain text to
         reconstruct dyslexic spelling patterns and open them in the accessible reader.
