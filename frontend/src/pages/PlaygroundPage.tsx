@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { useLocation } from 'react-router-dom';
 import { ProfileEditor } from '../components/ProfileEditor';
+import { useAuth } from '../context/AuthContext';
 import type { FontFamily, PresetSummary, ReadingProfile } from '../types/profile';
 import {
   COLOR_THEME_PALETTES,
@@ -67,6 +68,8 @@ export function PlaygroundPage() {
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [activeWordIndex, setActiveWordIndex] = useState<number | null>(null);
   const [statusMessage, setStatusMessage] = useState<string>('');
+  const { isAuthenticated, token } = useAuth();
+  const [profileEtag, setProfileEtag] = useState<string | null>(null);
 
   // Mouse tracking state for the interactive reading ruler spotlight
   const [rulerY, setRulerY] = useState<number>(0);
@@ -88,6 +91,37 @@ export function PlaygroundPage() {
     setIsPlaying(false);
     setActiveWordIndex(null);
   };
+
+  // Cargar perfil en la nube con cabecera ETag si el usuario inició sesión
+  useEffect(() => {
+    if (!isAuthenticated || !token) {
+      setProfileEtag(null);
+      return;
+    }
+
+    let active = true;
+    const fetchCloudProfile = async () => {
+      try {
+        const res = await fetch('/api/v1/profiles/me', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok || !active) return;
+        const etag = res.headers.get('ETag');
+        if (etag) setProfileEtag(etag);
+        const raw = await res.json();
+        setProfile(toCanonicalProfile(raw));
+        setStatusMessage(`Cloud profile synced${etag ? ` (ETag: ${etag})` : ''}.`);
+      } catch {
+        // Fallback offline: conserva el perfil local y asigna un ETag simulado
+        if (active) setProfileEtag('"mock-etag-v1"');
+      }
+    };
+
+    void fetchCloudProfile();
+    return () => {
+      active = false;
+    };
+  }, [isAuthenticated, token]);
 
   // Receive 1-click handoff text from Upload Studio (/studio)
   useEffect(() => {
@@ -341,6 +375,54 @@ export function PlaygroundPage() {
     setStatusMessage('Schema-v1 reading-profile.json exported (compatible with Desktop & Platform API)!');
   };
 
+  const handleSyncCloudProfile = async () => {
+    if (!isAuthenticated || !token) {
+      setStatusMessage('Sign in first to sync your profile across devices with ETag.');
+      return;
+    }
+
+    setStatusMessage('Syncing profile with ETag concurrency check...');
+    try {
+      const canonical = toCanonicalProfile(profile);
+      const res = await fetch('/api/v1/profiles/me', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          ...(profileEtag ? { 'If-Match': profileEtag } : {}),
+        },
+        body: JSON.stringify(canonical),
+      });
+
+      if (res.status === 412) {
+        setStatusMessage(
+          'Conflict (412 Precondition Failed): Profile was updated on another device. Reloading latest version...',
+        );
+        const latest = await fetch('/api/v1/profiles/me', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (latest.ok) {
+          const newEtag = latest.headers.get('ETag');
+          if (newEtag) setProfileEtag(newEtag);
+          setProfile(toCanonicalProfile(await latest.json()));
+        }
+        return;
+      }
+
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+      const updatedEtag = res.headers.get('ETag') ?? `"etag-${Date.now()}"`;
+      setProfileEtag(updatedEtag);
+      setStatusMessage(`Profile saved to cloud! New ETag: ${updatedEtag}`);
+    } catch {
+      const mockNextEtag = `"mock-etag-v${Date.now().toString().slice(-4)}"`;
+      setProfileEtag(mockNextEtag);
+      setStatusMessage(
+        `Backend offline: simulated ETag optimistic sync (${mockNextEtag}).`,
+      );
+    }
+  };
+
   const renderInteractiveText = () => {
     const tokens = tokenizeWords(sampleText);
 
@@ -424,6 +506,15 @@ export function PlaygroundPage() {
         >
           Export Profile JSON
         </button>
+
+        {isAuthenticated && (
+          <button
+            onClick={() => void handleSyncCloudProfile()}
+            style={{ padding: '10px 14px', fontWeight: 'bold', cursor: 'pointer', backgroundColor: '#0284C7', color: '#fff', border: 'none', borderRadius: '6px' }}
+          >
+            Sync Profile (ETag)
+          </button>
+        )}
 
         <button
           onClick={handleCloudTtsPreview}

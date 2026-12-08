@@ -1,4 +1,4 @@
-﻿import { useMemo, useState, type ChangeEvent, type DragEvent } from 'react';
+﻿import { useMemo, useState, type ChangeEvent, type DragEvent, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ImageCropRotateEditor } from '../components/ImageCropRotateEditor';
 import { useAuth } from '../context/AuthContext';
@@ -225,7 +225,7 @@ export function StudioPage() {
       return <span>{pageText}</span>;
     }
 
-    const elements: JSX.Element[] = [];
+   const elements: ReactNode[] = [];
     let localCursor = 0;
 
     sortedSpans.forEach((span, index) => {
