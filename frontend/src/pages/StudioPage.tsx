@@ -497,7 +497,11 @@ export function StudioPage() {
 
       {/* Editor de recorte y rotación si es una imagen */}
       {selectedFile && isImageFile && (
-        <ImageCropRotateEditor file={selectedFile} onProcessedFileChange={setProcessedFile} />
+        <ImageCropRotateEditor
+          key={`${selectedFile.name}-${selectedFile.lastModified}`}
+          file={selectedFile}
+          onProcessedFileChange={setProcessedFile}
+        />
       )}
 
       {/* 2. Controles de Modo de Extracción y Comparativa CRNN vs TrOCR */}

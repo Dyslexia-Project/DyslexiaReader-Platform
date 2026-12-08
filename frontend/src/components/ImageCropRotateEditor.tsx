@@ -26,9 +26,7 @@ export function ImageCropRotateEditor({
 
   // Cargar imagen cuando cambia el archivo
   useEffect(() => {
-    setRotation(0);
-    setCropRect(null);
-    setImageLoaded(false);
+   
 
     const url = URL.createObjectURL(file);
     const img = new Image();

@@ -52,6 +52,12 @@ function tokenizeWords(text: string): WordToken[] {
 
 export function PlaygroundPage() {
   const location = useLocation();
+  const navState = location.state as { importedText?: string; fileName?: string } | null;
+  const initialImportedText =
+    navState?.importedText && navState.importedText.trim().length > 0
+      ? navState.importedText
+      : null;
+
   const [profile, setProfile] = useState<ReadingProfile>(DEFAULT_PROFILE);
   const [syllableSplit, setSyllableSplit] = useState<boolean>(false);
   const [presets, setPresets] = useState<PresetSummary[]>(OFFLINE_PRESETS);
@@ -61,15 +67,25 @@ export function PlaygroundPage() {
   const [shareCodeInput, setShareCodeInput] = useState<string>('');
   const [generatedShareCode, setGeneratedShareCode] = useState<string>('');
   const [sampleText, setSampleText] = useState<string>(
-    'Dyslexia is a neurodivergent condition that affects how the brain processes written text. Adjusting typographic controls, letter spacing, and line focus significantly improves readability and comprehension. When line width is adjusted between 45 and 65 characters, it reduces visual crowding and prevents readers from losing their place across lines.',
+    () =>
+      initialImportedText ??
+      'Dyslexia is a neurodivergent condition that affects how the brain processes written text. Adjusting typographic controls, letter spacing, and line focus significantly improves readability and comprehension. When line width is adjusted between 45 and 65 characters, it reduces visual crowding and prevents readers from losing their place across lines.',
   );
 
   // Audio & Karaoke TTS State
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [activeWordIndex, setActiveWordIndex] = useState<number | null>(null);
-  const [statusMessage, setStatusMessage] = useState<string>('');
+  const [statusMessage, setStatusMessage] = useState<string>(() =>
+    initialImportedText
+      ? navState?.fileName
+        ? `Loaded reconstructed text from "${navState.fileName}" in Upload Studio.`
+        : 'Loaded reconstructed text from Upload Studio.'
+      : '',
+  );
+
   const { isAuthenticated, token } = useAuth();
   const [profileEtag, setProfileEtag] = useState<string | null>(null);
+  const activeEtag = isAuthenticated && token ? profileEtag : null;
 
   // Mouse tracking state for the interactive reading ruler spotlight
   const [rulerY, setRulerY] = useState<number>(0);
@@ -94,10 +110,7 @@ export function PlaygroundPage() {
 
   // Cargar perfil en la nube con cabecera ETag si el usuario inició sesión
   useEffect(() => {
-    if (!isAuthenticated || !token) {
-      setProfileEtag(null);
-      return;
-    }
+    if (!isAuthenticated || !token) return;
 
     let active = true;
     const fetchCloudProfile = async () => {
@@ -112,7 +125,6 @@ export function PlaygroundPage() {
         setProfile(toCanonicalProfile(raw));
         setStatusMessage(`Cloud profile synced${etag ? ` (ETag: ${etag})` : ''}.`);
       } catch {
-        // Fallback offline: conserva el perfil local y asigna un ETag simulado
         if (active) setProfileEtag('"mock-etag-v1"');
       }
     };
@@ -122,20 +134,6 @@ export function PlaygroundPage() {
       active = false;
     };
   }, [isAuthenticated, token]);
-
-  // Receive 1-click handoff text from Upload Studio (/studio)
-  useEffect(() => {
-    const state = location.state as { importedText?: string; fileName?: string } | null;
-    if (state?.importedText && state.importedText.trim().length > 0) {
-      clearPlayback();
-      setSampleText(state.importedText);
-      setStatusMessage(
-        state.fileName
-          ? `Loaded reconstructed text from "${state.fileName}" in Upload Studio.`
-          : 'Loaded reconstructed text from Upload Studio.',
-      );
-    }
-  }, [location.state]);
 
   useEffect(() => {
     let active = true;
@@ -389,7 +387,7 @@ export function PlaygroundPage() {
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
-          ...(profileEtag ? { 'If-Match': profileEtag } : {}),
+          ...(activeEtag ? { 'If-Match': activeEtag } : {}),
         },
         body: JSON.stringify(canonical),
       });
