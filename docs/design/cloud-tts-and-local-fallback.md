@@ -1,5 +1,7 @@
 # Cloud Text-to-Speech (TTS), Server-Side Caching, and Local-First Fallback Architecture
 
+The current Windows reader uses cloud voices for playback. Its Bilingual Auto mode sends each Romanian or English span to the corresponding cloud voice, then plays the returned audio and timing marks in sequence. The local-first fallback described in this design is a historical proposal.
+
 ## 1. Executive Summary & Design Principles
 
 Dyslexia Reader provides a reading assistance experience centered around **Local-First Autonomy** complemented by **Optional Cloud Services**. A user reading text captured from their screen must never be impeded by network latency, server outages, expired quotas, or cloud configuration issues.
@@ -21,7 +23,7 @@ Dyslexia Reader provides a reading assistance experience centered around **Local
 1. **Free & Offline Independence**: The native C++ desktop application is 100% functional without an internet connection or platform account. Local speech synthesis via `Windows::Media::SpeechSynthesis::SpeechSynthesizer` is always available.
 2. **Predictable Cloud Augmentation**: High-fidelity neural cloud voices are an opt-in enhancement. When chosen, requests to `POST /api/v1/speech/synthesize` return high-clarity audio alongside millisecond-level word and sentence synchronization marks.
 3. **Fail-Safe Local Fallback**: Any cloud failure (HTTP 503, network disconnection, upstream quota exhaustion, timeout) transparently redirects audio generation to the local Windows TTS engine without interrupting the user.
-4. **Deterministic Server-Side & Local Caching**: Identical synthesis requests are keyed by `SHA-256(normalized_text + "|" + voiceId + "|" + speed)`. Re-reading or replaying passages incurs **$0 API cost** and executes in under 10 milliseconds.
+4. **Server-Side Caching**: Identical synthesis requests are keyed by the original text, voice, and rate. A valid cached response can be reused without another provider request.
 5. **Zero-Log Privacy Policy**: Captured user text is strictly confidential. The platform backend never writes raw text to server logs or long-term operational telemetry.
 6. **No Fake Synchronization (`UI-12`, `BH-04`)**: The Bimodal Highlighting engine strictly adheres to reported `timingGranularity` (`WORD_AND_SENTENCE`, `SENTENCE_ONLY`, `NONE`). If accurate word boundaries are unavailable, word highlighting is omitted rather than simulated with estimated timer ticks.
 
@@ -50,9 +52,9 @@ To establish a sustainable operational model, the three leading cloud text-to-sp
 |---|---|---|---|
 | **English (US) `en-US`** | Neural2 (A–J), WaveNet (A–J), Journey, Studio | Neural (Joanna, Matthew, Danielle, etc.) | Neural (Jenny, Guy, Aria, etc.) |
 | **English (UK) `en-GB`** | Neural2 (A–F), WaveNet (A–F) | Neural (Amy, Brian, Arthur) | Neural (Sonia, Ryan, Libby) |
-| **Romanian `ro-RO`** | **`ro-RO-Wavenet-A` (Female)**, `ro-RO-Standard-A` | Standard only (`Carmen`), lacks native Neural | `ro-RO-AlinaNeural`, `ro-RO-EmilNeural` |
+| **Romanian `ro-RO`** | **`ro-RO-Wavenet-B` (Female)**, `ro-RO-Standard-B` | Standard only (`Carmen`), lacks native Neural | `ro-RO-AlinaNeural`, `ro-RO-EmilNeural` |
 
-Romanian language support is critical for the target audience. Google Cloud TTS provides high-quality Romanian WaveNet synthesis (`ro-RO-Wavenet-A`) which accurately handles Romanian diacritics (`ă`, `â`, `î`, `ș`, `ț`) and phonetic stress patterns without unnatural robotic inflection.
+The cloud reader uses `ro-RO-Wavenet-B` for Romanian. For compatibility with saved preferences, the backend accepts the old Romanian `-A` voice IDs and resolves them to their `-B` replacements. Romanian text passed to synthesis uses the comma-below forms `ș` and `ț`, with timing offsets still measured against the original text.
 
 ### 2.3 Timestamp & Speech Mark Extraction Capabilities
 
@@ -72,7 +74,7 @@ Google Cloud Text-to-Speech `v1beta1` was selected as the cloud provider for the
 1. **Personal GCP Credits & Zero Initial Cost**:
    The developer's active Google Cloud account and personal credits fund backend development, automated integration tests, and classroom demonstration quotas at zero out-of-pocket expense.
 2. **Native Romanian WaveNet Support**:
-   Google Cloud TTS provides `ro-RO-Wavenet-A`, ensuring Romanian native speakers experience the same natural reading rhythm as English readers using `en-US-Neural2-F`.
+   Google Cloud TTS provides `ro-RO-Wavenet-B` for Romanian and `en-US-Neural2-F` for US English.
 3. **Atomic Audio + Timing via `SSML_MARK`**:
    Google Cloud TTS `v1beta1` supports the `enableTimePointing` parameter:
    ```json
@@ -113,7 +115,7 @@ To eliminate duplicate provider costs, protect user allowances, and deliver inst
 
 ```mermaid
 flowchart TD
-    Req["POST /api/v1/speech/synthesize\n{ text, voiceId, speed, language }"] --> Hash["Compute Cache Hash:\nSHA-256(normalized_text + '|' + voiceId + '|' + speed)"]
+    Req["POST /api/v1/speech/synthesize\n{ text, voiceId, speed, language }"] --> Hash["Hash exact text, voice ID, and speed"]
     Hash --> L1{"L1 In-Memory Cache\n(ConcurrentHashMap / Caffeine)"}
     L1 -- "Hit (< 1 ms)" --> Resp["Return SynthesizeResponse\n(cacheHit = true)"]
     L1 -- "Miss" --> L2{"L2 Database Cache\n(PostgreSQL tts_cache)"}
@@ -126,12 +128,12 @@ flowchart TD
     PopulateL1Miss --> RespMiss["Return SynthesizeResponse\n(cacheHit = false)"]
 ```
 
-### 4.1 Cache Key Normalization
+### 4.1 Cache key
 The cache key is calculated deterministically:
 ```text
-cacheHash = SHA-256(normalized_text + "|" + voiceId + "|" + formatted_speed)
+cacheHash = SHA-256("2|" + voiceId + "|" + formatted_speed + "|" + original_text)
 ```
-- **Text Normalization**: Leading and trailing whitespace is stripped. Consecutive interior spaces, tabs, and newlines are collapsed to a single space.
+- **Text**: The key includes the original whitespace because timing offsets point into that exact text.
 - **Speed Formatting**: Formatted with standard decimal precision (e.g., `1.0` or `1.00`).
 - **Hash Format**: Lowercase 64-character hexadecimal string matching `^[a-f0-9]{64}$`.
 

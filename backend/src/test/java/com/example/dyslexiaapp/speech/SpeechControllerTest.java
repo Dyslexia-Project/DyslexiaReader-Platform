@@ -60,7 +60,7 @@ class SpeechControllerTest {
                                 true
                         ),
                         new SpeechDtos.VoiceInfo(
-                                "ro-RO-Wavenet-A",
+                                "ro-RO-Wavenet-B",
                                 "Elena — Română WaveNet",
                                 "ro-RO",
                                 "Română",
@@ -88,7 +88,7 @@ class SpeechControllerTest {
                 .andExpect(jsonPath("$.voices[0].voiceId").value("en-US-Neural2-F"))
                 .andExpect(jsonPath("$.voices[0].timingGranularity").value("WORD_AND_SENTENCE"))
                 .andExpect(jsonPath("$.voices[0].supportsWordTimestamps").value(true))
-                .andExpect(jsonPath("$.voices[1].voiceId").value("ro-RO-Wavenet-A"))
+                .andExpect(jsonPath("$.voices[1].voiceId").value("ro-RO-Wavenet-B"))
                 .andExpect(jsonPath("$.voices[1].language").value("ro-RO"));
     }
 

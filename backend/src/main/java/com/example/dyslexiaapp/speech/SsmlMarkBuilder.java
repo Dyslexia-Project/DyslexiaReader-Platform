@@ -35,6 +35,10 @@ public class SsmlMarkBuilder {
      * and token lists with exact UTF-16 code unit offsets measured against raw input text.
      */
     public SsmlPlan buildPlan(String rawText) {
+        return buildPlan(rawText, null);
+    }
+
+    public SsmlPlan buildPlan(String rawText, String language) {
         if (rawText == null || rawText.isEmpty()) {
             return new SsmlPlan("<speak></speak>", List.of(), List.of());
         }
@@ -51,6 +55,7 @@ public class SsmlMarkBuilder {
             marksAtIndex.computeIfAbsent(w.start(), _k -> new ArrayList<>()).add("<mark name=\"" + w.id() + "\"/>");
         }
 
+        boolean romanian = "ro-RO".equalsIgnoreCase(language);
         StringBuilder ssml = new StringBuilder();
         ssml.append("<speak>");
 
@@ -63,8 +68,19 @@ public class SsmlMarkBuilder {
             }
 
             char c = rawText.charAt(k);
+            if (romanian) {
+                // Use comma-below spellings in speech while retaining the source offsets.
+                c = switch (c) {
+                    case 'Ş' -> 'Ș';
+                    case 'ş' -> 'ș';
+                    case 'Ţ' -> 'Ț';
+                    case 'ţ' -> 'ț';
+                    default -> c;
+                };
+            }
             switch (c) {
-                case '&' -> ssml.append("&amp;");
+                case '&' -> ssml.append(romanian ? "<sub alias=\"și\">&amp;</sub>" : "&amp;");
+                case '%' -> ssml.append(romanian ? "<sub alias=\"la sută\">%</sub>" : "%");
                 case '<' -> ssml.append("&lt;");
                 case '>' -> ssml.append("&gt;");
                 case '"' -> ssml.append("&quot;");

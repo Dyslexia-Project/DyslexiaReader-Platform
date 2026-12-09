@@ -101,6 +101,15 @@ class SsmlMarkBuilderTest {
     }
 
     @Test
+    void romanianSymbolAliasesKeepOriginalWordOffsets() {
+        String text = "Școală & 50%";
+        var plan = markBuilder.buildPlan(text, "ro-RO");
+        assertThat(plan.ssml()).contains("<sub alias=\"și\">&amp;</sub>",
+                "<sub alias=\"la sută\">%</sub>");
+        assertThat(plan.words().getLast().start()).isEqualTo(text.indexOf("50"));
+    }
+
+    @Test
     @DisplayName("buildSpeechMarks converts timeSeconds to milliseconds and preserves offsets")
     void testBuildSpeechMarksTimeConversionAndOffsetIntegrity() {
         String text = "Hello world! Welcome to speech.";

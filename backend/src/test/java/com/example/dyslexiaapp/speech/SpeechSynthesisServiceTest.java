@@ -21,6 +21,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -47,17 +48,16 @@ class SpeechSynthesisServiceTest {
     }
 
     @Test
-    @DisplayName("SHA-256 normalization: identical text with varied whitespace shares cacheHash and invokes client only once")
-    void testSha256NormalizationAndL1Caching() {
+    @DisplayName("Cloud timing cache preserves whitespace and only reuses matching input")
+    void testL1CachingPreservesWhitespace() {
         String rawText1 = "Hello   world";
         String rawText2 = "  Hello world  ";
         String voiceId = "en-US-Neural2-F";
         double speed = 1.0;
 
-        // SHA-256 hash must be identical for normalized strings
-        String hash1 = SpeechSynthesisService.computeCacheHash("Hello world", voiceId, speed);
-        String hash2 = SpeechSynthesisService.computeCacheHash("Hello world", voiceId, speed);
-        assertThat(hash1).isEqualTo(hash2);
+        String hash1 = SpeechSynthesisService.computeCacheHash(rawText1, voiceId, speed);
+        String hash2 = SpeechSynthesisService.computeCacheHash(rawText2, voiceId, speed);
+        assertThat(hash1).isNotEqualTo(hash2);
 
         // Setup mock synthesis result for the first miss
         GoogleCloudTtsClient.SynthesisResult mockResult = new GoogleCloudTtsClient.SynthesisResult(
@@ -83,16 +83,16 @@ class SpeechSynthesisServiceTest {
         assertThat(response1.audioBase64()).isEqualTo("dGVzdEF1ZGlvQmFzZTY0");
         assertThat(response1.timingGranularity()).isEqualTo(SpeechDtos.TimingGranularity.WORD_AND_SENTENCE);
 
-        // Second call with different whitespace: hits L1 cache, client must NOT be called again
         SpeechDtos.SynthesizeRequest request2 = new SpeechDtos.SynthesizeRequest(rawText2, voiceId, speed, "en-US");
         SpeechDtos.SynthesizeResponse response2 = service.synthesize(request2);
 
-        assertThat(response2.cacheHit()).isTrue();
-        assertThat(response2.cacheHash()).isEqualTo(hash1);
-        assertThat(response2.audioBase64()).isEqualTo("dGVzdEF1ZGlvQmFzZTY0");
+        assertThat(response2.cacheHit()).isFalse();
+        assertThat(response2.cacheHash()).isEqualTo(hash2);
+        assertThat(response2.speechMarks()).anyMatch(mark ->
+                mark.type().equals("word") && mark.start() == rawText2.indexOf("world"));
+        assertThat(service.synthesize(request2).cacheHit()).isTrue();
 
-        // Google Cloud TTS client invoked only ONCE across both calls
-        verify(client, times(1)).synthesize(any(SsmlMarkBuilder.SsmlPlan.class), anyString(), anyString(), anyDouble());
+        verify(client, times(2)).synthesize(any(SsmlMarkBuilder.SsmlPlan.class), anyString(), anyString(), anyDouble());
     }
 
     @Test
@@ -147,8 +147,8 @@ class SpeechSynthesisServiceTest {
                 "en-US-Neural2-F",
                 "en-US-Neural2-D",
                 "en-GB-Neural2-A",
-                "ro-RO-Wavenet-A",
-                "ro-RO-Standard-A"
+                "ro-RO-Wavenet-B",
+                "ro-RO-Standard-B"
         );
 
         List<String> languages = catalog.voices().stream().map(SpeechDtos.VoiceInfo::language).toList();
@@ -228,9 +228,9 @@ class SpeechSynthesisServiceTest {
         );
         when(client.synthesize(any(), anyString(), anyString(), anyDouble())).thenReturn(mockResult);
 
-        // null voiceId with language "ro-RO" defaults to "ro-RO-Wavenet-A"
+        // null voiceId with language "ro-RO" defaults to "ro-RO-Wavenet-B"
         SpeechDtos.SynthesizeResponse roRes = service.synthesize(new SpeechDtos.SynthesizeRequest("Salut", null, 1.0, "ro-RO"));
-        assertThat(roRes.voiceId()).isEqualTo("ro-RO-Wavenet-A");
+        assertThat(roRes.voiceId()).isEqualTo("ro-RO-Wavenet-B");
 
         // null voiceId with language "en-GB" defaults to "en-GB-Neural2-A"
         SpeechDtos.SynthesizeResponse gbRes = service.synthesize(new SpeechDtos.SynthesizeRequest("Cheerio", null, 1.0, "en-GB"));
@@ -239,6 +239,24 @@ class SpeechSynthesisServiceTest {
         // null voiceId with null language defaults to "en-US-Neural2-F"
         SpeechDtos.SynthesizeResponse usRes = service.synthesize(new SpeechDtos.SynthesizeRequest("Hi", null, 1.0, null));
         assertThat(usRes.voiceId()).isEqualTo("en-US-Neural2-F");
+    }
+
+    @Test
+    void testLegacyRomanianVoicesResolveToCurrentVoices() {
+        GoogleCloudTtsClient.SynthesisResult mockResult = new GoogleCloudTtsClient.SynthesisResult(
+                "YXVkaW8=", "audio/mpeg", List.of(), 500.0
+        );
+        when(client.synthesize(any(), anyString(), anyString(), anyDouble())).thenReturn(mockResult);
+
+        for (String tier : List.of("Wavenet", "Standard")) {
+            String currentId = "ro-RO-" + tier + "-B";
+            SpeechDtos.SynthesizeResponse response = service.synthesize(new SpeechDtos.SynthesizeRequest(
+                    "Şcoala", "ro-RO-" + tier + "-A", 1.0, "ro-RO"
+            ));
+            assertThat(response.voiceId()).isEqualTo(currentId);
+            verify(client).synthesize(argThat(plan -> plan.ssml().contains("Școala")
+                    && plan.words().getFirst().value().equals("Şcoala")), eq(currentId), eq("ro-RO"), eq(1.0));
+        }
     }
 
     @Test
@@ -318,7 +336,7 @@ class SpeechSynthesisServiceTest {
 
         // 2. Second call hits SHA-256 cache immediately (0 extra API calls!)
         SpeechDtos.SynthesizeResponse enCached = liveService.synthesize(
-                new SpeechDtos.SynthesizeRequest("  Dyslexia   Reader works great. ", "en-US-Neural2-F", 1.0, "en-US")
+                new SpeechDtos.SynthesizeRequest("Dyslexia Reader works great.", "en-US-Neural2-F", 1.0, "en-US")
         );
         assertThat(enCached.cacheHit()).isTrue();
         assertThat(enCached.cacheHash()).isEqualTo(enRes.cacheHash());

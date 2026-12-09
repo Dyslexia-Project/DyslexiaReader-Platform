@@ -21,6 +21,8 @@ import java.util.concurrent.ConcurrentHashMap;
 public class SpeechSynthesisService {
 
     private static final Logger logger = LoggerFactory.getLogger(SpeechSynthesisService.class);
+    private static final String ROMANIAN_WAVENET_VOICE = "ro-RO-Wavenet-B";
+    private static final String ROMANIAN_STANDARD_VOICE = "ro-RO-Standard-B";
 
     public static final List<SpeechDtos.VoiceInfo> SUPPORTED_VOICES = List.of(
             new SpeechDtos.VoiceInfo(
@@ -57,7 +59,7 @@ public class SpeechSynthesisService {
                     true
             ),
             new SpeechDtos.VoiceInfo(
-                    "ro-RO-Wavenet-A",
+                    ROMANIAN_WAVENET_VOICE,
                     "Elena — Română WaveNet",
                     "ro-RO",
                     "Română",
@@ -68,7 +70,7 @@ public class SpeechSynthesisService {
                     true
             ),
             new SpeechDtos.VoiceInfo(
-                    "ro-RO-Standard-A",
+                    ROMANIAN_STANDARD_VOICE,
                     "Ioana — Română Standard",
                     "ro-RO",
                     "Română",
@@ -124,6 +126,12 @@ public class SpeechSynthesisService {
             resolvedVoiceId = resolveDefaultVoice(request.language());
         } else {
             resolvedVoiceId = resolvedVoiceId.trim();
+            // Accept voice IDs saved by clients before Google replaced these voices.
+            if (resolvedVoiceId.equalsIgnoreCase("ro-RO-Wavenet-A")) {
+                resolvedVoiceId = ROMANIAN_WAVENET_VOICE;
+            } else if (resolvedVoiceId.equalsIgnoreCase("ro-RO-Standard-A")) {
+                resolvedVoiceId = ROMANIAN_STANDARD_VOICE;
+            }
         }
 
         final String voiceIdToLookup = resolvedVoiceId;
@@ -135,8 +143,8 @@ public class SpeechSynthesisService {
         resolvedVoiceId = voiceInfo.voiceId();
         String resolvedLanguage = voiceInfo.language();
 
-        String normalizedText = request.text().trim().replaceAll("\\s+", " ");
-        String cacheHash = computeCacheHash(normalizedText, resolvedVoiceId, resolvedSpeed);
+        // Marks are offsets into the original text, including its whitespace.
+        String cacheHash = computeCacheHash(request.text(), resolvedVoiceId, resolvedSpeed);
 
         Instant now = Instant.now();
 
@@ -167,7 +175,7 @@ public class SpeechSynthesisService {
         // 3. Cache Miss: synthesize via Google Cloud TTS
         logCacheEvent(cacheHash, resolvedVoiceId, request.text().length(), false);
 
-        SsmlMarkBuilder.SsmlPlan plan = markBuilder.buildPlan(request.text());
+        SsmlMarkBuilder.SsmlPlan plan = markBuilder.buildPlan(request.text(), resolvedLanguage);
         GoogleCloudTtsClient.SynthesisResult synthesisResult =
                 client.synthesize(plan, resolvedVoiceId, resolvedLanguage, resolvedSpeed);
 
@@ -218,9 +226,9 @@ public class SpeechSynthesisService {
         );
     }
 
-    public static String computeCacheHash(String normalizedText, String voiceId, double speed) {
+    public static String computeCacheHash(String text, String voiceId, double speed) {
         String formattedSpeed = String.format(Locale.ROOT, "%.2f", speed);
-        String rawKey = normalizedText + "|" + voiceId + "|" + formattedSpeed;
+        String rawKey = "2|" + voiceId + "|" + formattedSpeed + "|" + text;
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] hashBytes = digest.digest(rawKey.getBytes(StandardCharsets.UTF_8));
@@ -245,7 +253,7 @@ public class SpeechSynthesisService {
             return "en-GB-Neural2-A";
         }
         if (lower.startsWith("ro")) {
-            return "ro-RO-Wavenet-A";
+            return ROMANIAN_WAVENET_VOICE;
         }
         return "en-US-Neural2-F";
     }
