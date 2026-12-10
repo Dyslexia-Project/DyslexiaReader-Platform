@@ -11,12 +11,55 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  contract-check:
+    name: Cross-repository JSON contracts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout desktop contracts
+        uses: actions/checkout@v4
+        with:
+          repository: Dyslexia-Project/DyslexiaReader-Desktop
+          ref: main
+          path: .desktop-contracts
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install jsonschema==4.26.0
+      - run: python scripts/validate_contracts.py --desktop-root .desktop-contracts
+
+  ml-test:
+    name: ML service tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies and run pytest when ML service is available
+        shell: bash
+        run: |
+          if [ ! -d ml-service ]; then
+            echo '::notice::ML service has not been merged; pytest was not run.'
+            exit 0
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+          bash scripts/test-ml.sh
+
   backend-test:
     name: Backend Test (Java 21 Gradle)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Checkout desktop contracts
+        uses: actions/checkout@v4
+        with:
+          repository: Dyslexia-Project/DyslexiaReader-Desktop
+          ref: main
+          path: .desktop-contracts
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -30,7 +73,12 @@ jobs:
 
       - name: Run Gradle tests
         working-directory: backend
-        run: ./gradlew test --no-daemon
+        run: ./gradlew test postgresIntegrationTest --no-daemon
+
+      - name: Validate serialized backend response
+        run: |
+          python -m pip install jsonschema==4.26.0
+          python scripts/validate_contracts.py --desktop-root .desktop-contracts --speech-response backend/build/contract-payloads/speech-synthesis.json
 
   frontend-build:
     name: Frontend Build & Lint (Node 20)
