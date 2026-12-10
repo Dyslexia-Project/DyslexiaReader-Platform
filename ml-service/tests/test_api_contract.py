@@ -1,6 +1,6 @@
 """Contract tests for the FastAPI handwriting recognition endpoints.
 
-Validates GET /ml/v1/health and POST /ml/v1/handwriting/recognize for both models, the
+Validates GET /ml/v1/health and POST /ml/v1/handwriting/recognize for all models, the
 415 (unsupported MIME) and 413 (oversized upload) error paths, and that every 200
 response strictly conforms to docs/contracts/document-extract-v1.schema.json.
 
@@ -75,6 +75,7 @@ def _build_test_service(max_upload_bytes: int = 15 * 1024 * 1024) -> Handwriting
         recognizer_factories={
             "trocr": lambda _s: _StubRecognizer("trocr-onnx"),
             "crnn": lambda _s: _StubRecognizer("crnn-bilstm-ctc"),
+            "ppocrv6": lambda _s: _StubRecognizer("crnn-bilstm-ctc"),
         },
     )
 
@@ -118,10 +119,10 @@ def test_health_ok(client: TestClient) -> None:
     assert resp.status_code == 200
     body = resp.json()
     assert body["service"] == "ml-service"
-    assert set(body["availableModels"]) == {"trocr", "crnn"}
+    assert set(body["availableModels"]) == {"trocr", "crnn", "ppocrv6"}
     assert body["defaultModel"] == "trocr"
     assert body["status"] in {"ok", "degraded"}
-    assert body["weightsLoaded"] == {"trocr": True, "crnn": True}
+    assert body["weightsLoaded"] == {"trocr": True, "crnn": True, "ppocrv6": True}
 
 
 # --------------------------------------------------------------------------------------
@@ -171,6 +172,19 @@ def test_recognize_romanian_conforms(client: TestClient, contract_schema: dict) 
     assert body["language"] == "ro-RO"
 
 
+def test_ppocrv6_romanian_conforms_to_contract(client: TestClient, contract_schema: dict) -> None:
+    resp = client.post(
+        "/ml/v1/handwriting/recognize",
+        files={"file": ("sample.png", _png_bytes(), "image/png")},
+        data={"model": "ppocrv6", "language": "ro-RO"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    validate(instance=body, schema=contract_schema)
+    assert body["language"] == "ro-RO"
+    assert body["extractionEngine"] == "crnn-bilstm-ctc"
+
+
 # --------------------------------------------------------------------------------------
 # Error paths.
 # --------------------------------------------------------------------------------------
@@ -217,22 +231,23 @@ def test_empty_image_returns_400() -> None:
         app.dependency_overrides.clear()
 
 
-@pytest.mark.parametrize("model", ["trocr", "crnn"])
-def test_real_pipeline_without_weights_returns_503(model: str) -> None:
-    """Real preprocess_page + real recognizer with no weights on disk must fail truthfully.
-
-    The default module service points at a model dir with no artifacts, so a valid image
-    yields HTTP 503 (ModelUnavailableError) rather than empty text masquerading as OCR.
-    A loaded-weights 200 path is covered by test_real_service_with_exported_crnn_returns_200.
-    """
-    app.dependency_overrides.clear()
-    with TestClient(app) as test_client:
-        resp = test_client.post(
-            "/ml/v1/handwriting/recognize",
-            files={"file": ("notebook.png", _png_bytes(), "image/png")},
-            data={"model": model, "language": "en-US"},
-        )
-    assert resp.status_code == 503, resp.text
+@pytest.mark.parametrize("model", ["trocr", "crnn", "ppocrv6"])
+def test_real_pipeline_without_weights_returns_503(model: str, tmp_path: Path) -> None:
+    """Real preprocess_page + real recognizer with no weights on disk must fail truthfully."""
+    empty_settings = Settings(MODEL_DIR=str(tmp_path / "empty_models"))
+    empty_service = HandwritingService(settings=empty_settings)
+    app.dependency_overrides[get_service] = lambda: empty_service
+    app.dependency_overrides[get_settings] = lambda: empty_settings
+    try:
+        with TestClient(app) as test_client:
+            resp = test_client.post(
+                "/ml/v1/handwriting/recognize",
+                files={"file": ("notebook.png", _png_bytes(), "image/png")},
+                data={"model": model, "language": "en-US"},
+            )
+        assert resp.status_code == 503, resp.text
+    finally:
+        app.dependency_overrides.clear()
 
 
 def test_real_pipeline_corrupt_image_returns_400() -> None:
@@ -261,7 +276,8 @@ def test_disguised_gif_as_png_returns_415(client: TestClient) -> None:
     assert resp.status_code == 415
 
 
-def test_real_service_without_weights_returns_503(tmp_path) -> None:
+@pytest.mark.parametrize("model", ["crnn", "ppocrv6"])
+def test_real_service_without_weights_returns_503(tmp_path, model: str) -> None:
     # Real HandwritingService pointed at an empty model dir: no weights load, so a
     # recognize request must fail truthfully with 503 rather than return empty OCR.
     from app.config import Settings as RealSettings
@@ -275,7 +291,7 @@ def test_real_service_without_weights_returns_503(tmp_path) -> None:
             resp = test_client.post(
                 "/ml/v1/handwriting/recognize",
                 files={"file": ("page.png", _png_bytes(), "image/png")},
-                data={"model": "crnn"},
+                data={"model": model, "language": "ro-RO"},
             )
         assert resp.status_code == 503
     finally:

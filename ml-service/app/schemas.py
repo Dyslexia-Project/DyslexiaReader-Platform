@@ -41,7 +41,7 @@ CorrectionKind = Literal[
     "LOW_CONFIDENCE",
 ]
 
-RequestedModel = Literal["trocr", "crnn"]
+RequestedModel = Literal["trocr", "crnn", "ppocrv6"]
 
 
 class ExtractedPage(BaseModel):

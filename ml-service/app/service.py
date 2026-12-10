@@ -37,6 +37,7 @@ logger = logging.getLogger("ml_service")
 _ENGINE_BY_MODEL: dict[RequestedModel, ExtractionEngine] = {
     "trocr": "trocr-onnx",
     "crnn": "crnn-bilstm-ctc",
+    "ppocrv6": "crnn-bilstm-ctc",
 }
 
 # Type of the page-preprocessing callable: raw image bytes -> ordered line crops.
@@ -100,12 +101,16 @@ class HandwritingService:
             from ml_core.models.crnn import CrnnOnnxRecognizer  # noqa: PLC0415
 
             return CrnnOnnxRecognizer(model_dir=self._settings.MODEL_DIR)
+        if model == "ppocrv6":
+            from ml_core.models.ppocr_v6_onnx import PpOcrV6OnnxRecognizer  # noqa: PLC0415
+
+            return PpOcrV6OnnxRecognizer(model_dir=self._settings.MODEL_DIR)
         from ml_core.models.trocr_onnx import TrOcrOnnxRecognizer  # noqa: PLC0415
 
         return TrOcrOnnxRecognizer(model_dir=self._settings.MODEL_DIR)
 
     def available_models(self) -> list[RequestedModel]:
-        return ["trocr", "crnn"]
+        return ["trocr", "crnn", "ppocrv6"]
 
     def weights_loaded(self) -> dict[str, bool]:
         """Report weight-load status per model without forcing a heavy import."""
