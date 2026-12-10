@@ -21,6 +21,7 @@ function Navbar() {
 
   return (
     <nav
+      aria-label="Primary navigation"
       style={{
         display: 'flex',
         alignItems: 'center',
@@ -28,13 +29,13 @@ function Navbar() {
         flexWrap: 'wrap',
         gap: '12px',
         padding: '12px 24px',
-        borderBottom: '1px solid #E5E7EB',
+        borderBottom: '1px solid #E2E8F0',
         backgroundColor: '#FFFFFF',
         fontFamily: 'system-ui, sans-serif',
       }}
     >
       <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-        <strong style={{ marginRight: '12px', fontSize: '18px', color: '#111827' }}>
+        <strong style={{ marginRight: '12px', fontSize: '18px', color: '#0F172A' }}>
           DyslexiaReader
         </strong>
         <NavLink to="/playground" style={linkStyle}>
@@ -44,21 +45,26 @@ function Navbar() {
           Upload Studio
         </NavLink>
         <NavLink to="/account" style={linkStyle}>
-          Devices & Quota
+          Devices &amp; Quota
         </NavLink>
       </div>
 
-      <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+      <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
         {isAuthenticated ? (
           <>
-            <span style={{ fontSize: '14px', color: '#4B5563' }}>{user?.email}</span>
+            <span style={{ fontSize: '14px', color: '#334155', fontWeight: 500 }}>
+              {user?.email}
+            </span>
             <button
+              type="button"
               onClick={logout}
               style={{
                 padding: '6px 12px',
                 borderRadius: '6px',
-                border: '1px solid #D1D5DB',
-                backgroundColor: '#F9FAFB',
+                border: '1px solid #CBD5E1',
+                backgroundColor: '#F8FAFC',
+                color: '#0F172A',
+                fontWeight: 600,
                 cursor: 'pointer',
               }}
             >
@@ -85,15 +91,18 @@ export function App() {
     <AuthProvider>
       <BrowserRouter>
         <Navbar />
-        <Routes>
-          <Route path="/" element={<Navigate to="/playground" replace />} />
-          <Route path="/playground" element={<PlaygroundPage />} />
-          <Route path="/studio" element={<StudioPage />} />
-          <Route path="/login" element={<LoginPage />} />
-          <Route path="/register" element={<RegisterPage />} />
-          <Route path="/oauth/consent" element={<PkceConsentPage />} />
-          <Route path="/account" element={<AccountPage />} />
-        </Routes>
+        <main>
+          <Routes>
+            <Route path="/" element={<Navigate to="/playground" replace />} />
+            <Route path="/playground" element={<PlaygroundPage />} />
+            <Route path="/studio" element={<StudioPage />} />
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/register" element={<RegisterPage />} />
+            <Route path="/oauth/consent" element={<PkceConsentPage />} />
+            <Route path="/account" element={<AccountPage />} />
+            <Route path="*" element={<Navigate to="/playground" replace />} />
+          </Routes>
+        </main>
       </BrowserRouter>
     </AuthProvider>
   );

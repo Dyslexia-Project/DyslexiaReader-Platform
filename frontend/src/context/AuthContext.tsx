@@ -17,18 +17,49 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+function readStoredAuth(): { token: string | null; user: User | null } {
+  try {
+    const token = localStorage.getItem('auth_token');
+    const savedUser = localStorage.getItem('auth_user');
+    if (!token || !savedUser) {
+      return { token: null, user: null };
+    }
+    const parsed = JSON.parse(savedUser) as Partial<User> | null;
+    if (
+      !parsed ||
+      typeof parsed.id !== 'string' ||
+      typeof parsed.email !== 'string' ||
+      typeof parsed.name !== 'string'
+    ) {
+      localStorage.removeItem('auth_token');
+      localStorage.removeItem('auth_user');
+      return { token: null, user: null };
+    }
+    return {
+      token,
+      user: { id: parsed.id, email: parsed.email, name: parsed.name },
+    };
+  } catch {
+    localStorage.removeItem('auth_token');
+    localStorage.removeItem('auth_user');
+    return { token: null, user: null };
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [token, setToken] = useState<string | null>(() => localStorage.getItem('auth_token'));
-  const [user, setUser] = useState<User | null>(() => {
-    const saved = localStorage.getItem('auth_user');
-    return saved ? (JSON.parse(saved) as User) : null;
-  });
+  const [initial] = useState(readStoredAuth);
+  const [token, setToken] = useState<string | null>(initial.token);
+  const [user, setUser] = useState<User | null>(initial.user);
 
   const login = (newToken: string, newUser: User) => {
     setToken(newToken);
     setUser(newUser);
-    localStorage.setItem('auth_token', newToken);
-    localStorage.setItem('auth_user', JSON.stringify(newUser));
+    try {
+      localStorage.setItem('auth_token', newToken);
+      localStorage.setItem('auth_user', JSON.stringify(newUser));
+    } catch {
+      // Ignore storage errors in private/restricted browser modes.
+    }
   };
 
   const loginDemo = () => {
@@ -42,12 +73,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = () => {
     setToken(null);
     setUser(null);
-    localStorage.removeItem('auth_token');
-    localStorage.removeItem('auth_user');
+    try {
+      localStorage.removeItem('auth_token');
+      localStorage.removeItem('auth_user');
+    } catch {
+      // Ignore storage errors.
+    }
   };
 
   return (
-    <AuthContext.Provider value={{ user, token, isAuthenticated: !!token, login, loginDemo, logout }}>
+    <AuthContext.Provider
+      value={{ user, token, isAuthenticated: Boolean(token && user), login, loginDemo, logout }}
+    >
       {children}
     </AuthContext.Provider>
   );

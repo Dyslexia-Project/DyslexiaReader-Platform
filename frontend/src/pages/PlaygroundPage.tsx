@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { ProfileEditor } from '../components/ProfileEditor';
 import { useAuth } from '../context/AuthContext';
 import type { FontFamily, PresetSummary, ReadingProfile } from '../types/profile';
@@ -10,7 +10,7 @@ import {
   toCanonicalProfile,
 } from '../types/profile';
 import { exportProfileJson } from '../utils/exportProfile';
-import { applyBionicReading, applySyllableSplit } from '../utils/textTransform';
+import { applySyllableSplit } from '../utils/textTransform';
 
 interface SpeechMark {
   time: number;
@@ -21,38 +21,66 @@ interface SpeechMark {
   value: string;
 }
 
-interface WordToken {
-  word: string;
+interface TextSegment {
+  text: string;
   start: number;
   end: number;
+  isWord: boolean;
+  wordIndex: number;
 }
 
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function tokenizeWords(text: string): WordToken[] {
-  const tokens: WordToken[] = [];
-  const regex = /\S+/g;
+function segmentText(text: string): { segments: TextSegment[]; words: TextSegment[] } {
+  const segments: TextSegment[] = [];
+  const words: TextSegment[] = [];
+  const regex = /(\s+|\S+)/g;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(text)) !== null) {
-    tokens.push({
-      word: match[0],
+    const value = match[0];
+    const isWord = /\S/.test(value);
+    const segment: TextSegment = {
+      text: value,
       start: match.index,
-      end: match.index + match[0].length,
-    });
+      end: match.index + value.length,
+      isWord,
+      wordIndex: isWord ? words.length : -1,
+    };
+    segments.push(segment);
+    if (isWord) {
+      words.push(segment);
+    }
   }
-  return tokens;
+  return { segments, words };
 }
+
+function renderFormattedWord(word: string, syllableSplit: boolean, bionicReading: boolean): ReactNode {
+  const displayed = syllableSplit ? applySyllableSplit(word) : word;
+  if (!bionicReading) {
+    return displayed;
+  }
+  const chars = Array.from(displayed);
+  if (chars.length <= 1) {
+    return <strong>{displayed}</strong>;
+  }
+  const mid = Math.ceil(chars.length / 2);
+  return (
+    <>
+      <strong>{chars.slice(0, mid).join('')}</strong>
+      {chars.slice(mid).join('')}
+    </>
+  );
+}
+
+const DEFAULT_SAMPLE_TEXT =
+  'Dyslexia is a neurodivergent condition that affects how the brain processes written text. Adjusting typographic controls, letter spacing, and line focus significantly improves readability and comprehension. When line width is adjusted between 45 and 65 characters, it reduces visual crowding and prevents readers from losing their place across lines.';
 
 export function PlaygroundPage() {
   const location = useLocation();
-  const navState = location.state as { importedText?: string; fileName?: string } | null;
+  const navigate = useNavigate();
+  const navState = location.state as {
+    importedText?: string;
+    fileName?: string;
+    importId?: number;
+  } | null;
   const initialImportedText =
     navState?.importedText && navState.importedText.trim().length > 0
       ? navState.importedText
@@ -67,9 +95,7 @@ export function PlaygroundPage() {
   const [shareCodeInput, setShareCodeInput] = useState<string>('');
   const [generatedShareCode, setGeneratedShareCode] = useState<string>('');
   const [sampleText, setSampleText] = useState<string>(
-    () =>
-      initialImportedText ??
-      'Dyslexia is a neurodivergent condition that affects how the brain processes written text. Adjusting typographic controls, letter spacing, and line focus significantly improves readability and comprehension. When line width is adjusted between 45 and 65 characters, it reduces visual crowding and prevents readers from losing their place across lines.',
+    () => initialImportedText ?? DEFAULT_SAMPLE_TEXT,
   );
 
   // Audio & Karaoke TTS State
@@ -94,7 +120,9 @@ export function PlaygroundPage() {
   const markTimersRef = useRef<number[]>([]);
 
   const clearPlayback = () => {
-    window.speechSynthesis.cancel();
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.src = '';
@@ -108,7 +136,14 @@ export function PlaygroundPage() {
     setActiveWordIndex(null);
   };
 
-  // Cargar perfil en la nube con cabecera ETag si el usuario inició sesión
+  // Clear one-time router import state after consumption so page refresh keeps user edits
+  useEffect(() => {
+    if (navState?.importedText) {
+      navigate(location.pathname, { replace: true, state: null });
+    }
+  }, [navState?.importedText, location.pathname, navigate]);
+
+  // Load cloud profile with ETag when signed in
   useEffect(() => {
     if (!isAuthenticated || !token) return;
 
@@ -118,7 +153,13 @@ export function PlaygroundPage() {
         const res = await fetch('/api/v1/profiles/me', {
           headers: { Authorization: `Bearer ${token}` },
         });
-        if (!res.ok || !active) return;
+        if (!res.ok) {
+          if (active && (res.status === 404 || res.status >= 500)) {
+            setProfileEtag('"mock-etag-v1"');
+          }
+          return;
+        }
+        if (!active) return;
         const etag = res.headers.get('ETag');
         if (etag) setProfileEtag(etag);
         const raw = await res.json();
@@ -190,10 +231,15 @@ export function PlaygroundPage() {
       return;
     }
 
+    if (!sampleText.trim()) {
+      setStatusMessage('Enter or import some text before starting speech playback.');
+      return;
+    }
+
     setStatusMessage('Synthesizing speech...');
     setIsPlaying(true);
 
-    const tokens = tokenizeWords(sampleText);
+    const { words } = segmentText(sampleText);
 
     try {
       const response = await fetch('/api/v1/speech/synthesize', {
@@ -233,7 +279,7 @@ export function PlaygroundPage() {
       const scheduleHighlights = () => {
         if (!profile.aids.bimodalHighlighting) return;
         for (const mark of wordMarks) {
-          const tokenIndex = tokens.findIndex(
+          const tokenIndex = words.findIndex(
             (token) => mark.start >= token.start && mark.start < token.end,
           );
           if (tokenIndex >= 0) {
@@ -262,14 +308,20 @@ export function PlaygroundPage() {
           : 'Playing Cloud TTS from Spring Boot backend.',
       );
     } catch {
-      // Browser Speech API fallback when backend or Google TTS API key is unavailable
+      // Browser Web Speech fallback when backend or Google TTS API key is unavailable
+      if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
+        clearPlayback();
+        setStatusMessage('Cloud TTS is unavailable and this browser does not support Web Speech.');
+        return;
+      }
+
       setStatusMessage('Playing TTS Preview (Browser Web Speech fallback)...');
       const utterance = new SpeechSynthesisUtterance(sampleText);
       utterance.rate = 0.95;
 
       utterance.onboundary = (event) => {
         if (!profile.aids.bimodalHighlighting || event.name !== 'word') return;
-        const idx = tokens.findIndex(
+        const idx = words.findIndex(
           (token) => event.charIndex >= token.start && event.charIndex < token.end,
         );
         if (idx >= 0) {
@@ -280,6 +332,11 @@ export function PlaygroundPage() {
       utterance.onend = () => {
         clearPlayback();
         setStatusMessage('TTS playback completed.');
+      };
+
+      utterance.onerror = () => {
+        clearPlayback();
+        setStatusMessage('Browser speech playback stopped or could not start.');
       };
 
       window.speechSynthesis.speak(utterance);
@@ -370,7 +427,9 @@ export function PlaygroundPage() {
 
   const handleExportProfile = () => {
     exportProfileJson(profile);
-    setStatusMessage('Schema-v1 reading-profile.json exported (compatible with Desktop & Platform API)!');
+    setStatusMessage(
+      'Schema-v1 reading-profile.json exported (compatible with Desktop & Platform API)!',
+    );
   };
 
   const handleSyncCloudProfile = async () => {
@@ -407,6 +466,15 @@ export function PlaygroundPage() {
         return;
       }
 
+      if (res.status === 404 || res.status >= 500) {
+        const mockNextEtag = `"mock-etag-v${Date.now().toString().slice(-4)}"`;
+        setProfileEtag(mockNextEtag);
+        setStatusMessage(
+          `Cloud profile sync API unavailable: simulated ETag optimistic sync (${mockNextEtag}).`,
+        );
+        return;
+      }
+
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
       const updatedEtag = res.headers.get('ETag') ?? `"etag-${Date.now()}"`;
@@ -416,49 +484,76 @@ export function PlaygroundPage() {
       const mockNextEtag = `"mock-etag-v${Date.now().toString().slice(-4)}"`;
       setProfileEtag(mockNextEtag);
       setStatusMessage(
-        `Backend offline: simulated ETag optimistic sync (${mockNextEtag}).`,
+        `Cloud profile sync API unavailable: simulated ETag optimistic sync (${mockNextEtag}).`,
       );
     }
   };
 
   const renderInteractiveText = () => {
-    const tokens = tokenizeWords(sampleText);
+    const { segments } = segmentText(sampleText);
 
-    return tokens.map((token, idx) => {
-      let processedWord = escapeHtml(token.word);
-      if (syllableSplit) processedWord = applySyllableSplit(processedWord);
-      if (profile.aids.bionicReading) processedWord = applyBionicReading(processedWord);
+    return segments.map((segment, idx) => {
+      if (!segment.isWord) {
+        return <span key={`ws-${idx}-${segment.start}`}>{segment.text}</span>;
+      }
 
-      const isHighlighted = profile.aids.bimodalHighlighting && activeWordIndex === idx;
+      const isHighlighted =
+        profile.aids.bimodalHighlighting && activeWordIndex === segment.wordIndex;
 
       return (
-        <span key={`${idx}-${token.start}`}>
-          <span
-            style={{
-              backgroundColor: isHighlighted ? themePalette.sentenceHighlight : 'transparent',
-              outline: isHighlighted ? `2px solid ${themePalette.wordHighlightBorder}` : 'none',
-              padding: '1px 3px',
-              borderRadius: '4px',
-              transition: 'background-color 0.1s ease',
-            }}
-            dangerouslySetInnerHTML={{ __html: processedWord }}
-          />{' '}
+        <span
+          key={`w-${segment.wordIndex}-${segment.start}`}
+          style={{
+            backgroundColor: isHighlighted ? themePalette.sentenceHighlight : 'transparent',
+            outline: isHighlighted ? `2px solid ${themePalette.wordHighlightBorder}` : 'none',
+            padding: isHighlighted ? '1px 3px' : 0,
+            borderRadius: '4px',
+            transition: 'background-color 0.1s ease',
+          }}
+        >
+          {renderFormattedWord(segment.text, syllableSplit, profile.aids.bionicReading)}
         </span>
       );
     });
   };
 
   return (
-    <div style={{ padding: '24px', fontFamily: 'system-ui, sans-serif', textAlign: 'left' }}>
-      <h1 style={{ marginTop: 0 }}>Dyslexia Reading Playground</h1>
+    <div
+      style={{
+        padding: '24px',
+        maxWidth: '1240px',
+        margin: '0 auto',
+        fontFamily: 'system-ui, sans-serif',
+        textAlign: 'left',
+        color: '#0F172A',
+      }}
+    >
+      <h1 style={{ marginTop: 0, marginBottom: '14px', color: '#0F172A' }}>
+        Dyslexia Reading Playground
+      </h1>
 
       {/* Primary Action Toolbar */}
-      <div style={{ display: 'flex', gap: '10px', marginBottom: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
+      <div
+        style={{
+          display: 'flex',
+          gap: '10px',
+          marginBottom: '12px',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+        }}
+      >
         <select
           aria-label="Choose Preset"
           value={selectedPresetName}
           onChange={(e) => setSelectedPresetName(e.target.value)}
-          style={{ padding: '9px 10px', borderRadius: '6px', border: '1px solid #bbb' }}
+          style={{
+            padding: '9px 10px',
+            borderRadius: '6px',
+            border: '1px solid #CBD5E1',
+            backgroundColor: '#FFFFFF',
+            color: '#0F172A',
+            fontSize: '14px',
+          }}
         >
           {presets.map((preset) => (
             <option key={preset.displayName} value={preset.displayName}>
@@ -468,15 +563,33 @@ export function PlaygroundPage() {
         </select>
 
         <button
-          onClick={handleLoadPreset}
-          style={{ padding: '10px 14px', fontWeight: 'bold', cursor: 'pointer', backgroundColor: '#155EEF', color: '#fff', border: 'none', borderRadius: '6px' }}
+          type="button"
+          onClick={() => void handleLoadPreset()}
+          style={{
+            padding: '10px 14px',
+            fontWeight: 700,
+            cursor: 'pointer',
+            backgroundColor: '#155EEF',
+            color: '#FFFFFF',
+            border: 'none',
+            borderRadius: '6px',
+          }}
         >
           Load Preset
         </button>
 
         <button
-          onClick={handleShareToDesktop}
-          style={{ padding: '10px 14px', fontWeight: 'bold', cursor: 'pointer', backgroundColor: '#0E9F6E', color: '#fff', border: 'none', borderRadius: '6px' }}
+          type="button"
+          onClick={() => void handleShareToDesktop()}
+          style={{
+            padding: '10px 14px',
+            fontWeight: 700,
+            cursor: 'pointer',
+            backgroundColor: '#0E9F6E',
+            color: '#FFFFFF',
+            border: 'none',
+            borderRadius: '6px',
+          }}
         >
           Share to Desktop (Get Code)
         </button>
@@ -488,48 +601,126 @@ export function PlaygroundPage() {
           placeholder="Share code (e.g. K7P9M2WX)"
           aria-label="Share Code"
           maxLength={12}
-          style={{ padding: '9px 10px', borderRadius: '6px', border: '1px solid #bbb', width: '190px', textTransform: 'uppercase' }}
+          style={{
+            padding: '9px 10px',
+            borderRadius: '6px',
+            border: '1px solid #CBD5E1',
+            backgroundColor: '#FFFFFF',
+            color: '#0F172A',
+            width: '225px',
+            textTransform: 'uppercase',
+            fontSize: '14px',
+          }}
         />
 
         <button
-          onClick={handleImportShareCode}
-          style={{ padding: '10px 14px', fontWeight: 'bold', cursor: 'pointer', backgroundColor: '#374151', color: '#fff', border: 'none', borderRadius: '6px' }}
+          type="button"
+          onClick={() => void handleImportShareCode()}
+          style={{
+            padding: '10px 14px',
+            fontWeight: 700,
+            cursor: 'pointer',
+            backgroundColor: '#374151',
+            color: '#FFFFFF',
+            border: 'none',
+            borderRadius: '6px',
+          }}
         >
           Load Code
         </button>
 
         <button
+          type="button"
           onClick={handleExportProfile}
-          style={{ padding: '10px 14px', fontWeight: 'bold', cursor: 'pointer', backgroundColor: '#4CAF50', color: '#fff', border: 'none', borderRadius: '6px' }}
+          style={{
+            padding: '10px 14px',
+            fontWeight: 700,
+            cursor: 'pointer',
+            backgroundColor: '#15803D',
+            color: '#FFFFFF',
+            border: 'none',
+            borderRadius: '6px',
+          }}
         >
           Export Profile JSON
         </button>
 
         {isAuthenticated && (
           <button
+            type="button"
             onClick={() => void handleSyncCloudProfile()}
-            style={{ padding: '10px 14px', fontWeight: 'bold', cursor: 'pointer', backgroundColor: '#0284C7', color: '#fff', border: 'none', borderRadius: '6px' }}
+            style={{
+              padding: '10px 14px',
+              fontWeight: 700,
+              cursor: 'pointer',
+              backgroundColor: '#0284C7',
+              color: '#FFFFFF',
+              border: 'none',
+              borderRadius: '6px',
+            }}
           >
             Sync Profile (ETag)
           </button>
         )}
 
         <button
-          onClick={handleCloudTtsPreview}
-          style={{ padding: '10px 14px', fontWeight: 'bold', cursor: 'pointer', backgroundColor: isPlaying ? '#DC2626' : '#7E22CE', color: '#fff', border: 'none', borderRadius: '6px' }}
+          type="button"
+          onClick={() => void handleCloudTtsPreview()}
+          style={{
+            padding: '10px 14px',
+            fontWeight: 700,
+            cursor: 'pointer',
+            backgroundColor: isPlaying ? '#DC2626' : '#7E22CE',
+            color: '#FFFFFF',
+            border: 'none',
+            borderRadius: '6px',
+          }}
         >
           {isPlaying ? 'Stop TTS' : 'Cloud TTS Preview'}
         </button>
       </div>
 
       {generatedShareCode && (
-        <div style={{ padding: '10px 14px', backgroundColor: '#ECFDF5', color: '#065F46', border: '1px solid #A7F3D0', borderRadius: '6px', marginBottom: '12px', fontSize: '14px' }}>
-          <b>Desktop Sync Code:</b> <code style={{ fontSize: '16px', fontWeight: 'bold' }}>{generatedShareCode}</code> — paste this code into <b>Dyslexia Reader Desktop → Platform → Import Share Code</b>.
+        <div
+          style={{
+            padding: '10px 14px',
+            backgroundColor: '#ECFDF5',
+            color: '#065F46',
+            border: '1px solid #A7F3D0',
+            borderRadius: '6px',
+            marginBottom: '12px',
+            fontSize: '14px',
+          }}
+        >
+          <b>Desktop Sync Code:</b>{' '}
+          <code
+            style={{
+              fontSize: '16px',
+              fontWeight: 700,
+              backgroundColor: '#D1FAE5',
+              color: '#064E3B',
+            }}
+          >
+            {generatedShareCode}
+          </code>{' '}
+          — paste this code into <b>Dyslexia Reader Desktop → Platform → Import Share Code</b>.
         </div>
       )}
 
       {statusMessage && (
-        <div style={{ padding: '10px 14px', backgroundColor: '#EFF6FF', color: '#1E3A8A', border: '1px solid #BFDBFE', borderRadius: '6px', marginBottom: '16px', fontSize: '14px' }}>
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            padding: '10px 14px',
+            backgroundColor: '#EFF6FF',
+            color: '#1E3A8A',
+            border: '1px solid #BFDBFE',
+            borderRadius: '6px',
+            marginBottom: '16px',
+            fontSize: '14px',
+          }}
+        >
           {statusMessage}
         </div>
       )}
@@ -542,15 +733,38 @@ export function PlaygroundPage() {
           onChange={setProfile}
         />
 
-        <div style={{ flex: 1, minWidth: '320px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+        <div
+          style={{
+            flex: 1,
+            minWidth: '320px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '16px',
+          }}
+        >
           <div>
-            <label htmlFor="sample-text-input"><b>Sample Text (Edit or paste custom text):</b></label>
+            <label htmlFor="sample-text-input" style={{ color: '#0F172A', fontSize: '14px' }}>
+              <b>Sample Text (Edit or paste custom text):</b>
+            </label>
             <textarea
               id="sample-text-input"
               value={sampleText}
-              onChange={(e) => setSampleText(e.target.value)}
-              rows={3}
-              style={{ width: '100%', padding: '10px', marginTop: '8px', fontSize: '14px', borderRadius: '6px', border: '1px solid #ccc', boxSizing: 'border-box' }}
+              onChange={(e) => {
+                if (isPlaying) clearPlayback();
+                setSampleText(e.target.value);
+              }}
+              rows={4}
+              style={{
+                width: '100%',
+                padding: '10px 12px',
+                marginTop: '8px',
+                fontSize: '14px',
+                borderRadius: '6px',
+                border: '1px solid #CBD5E1',
+                backgroundColor: '#FFFFFF',
+                color: '#0F172A',
+                boxSizing: 'border-box',
+              }}
             />
           </div>
 
@@ -600,10 +814,18 @@ export function PlaygroundPage() {
                 paddingRight: '12px',
                 boxSizing: 'border-box',
                 transition: 'width 0.15s ease-out',
+                whiteSpace: 'pre-wrap',
               }}
               title={`Line Width: ${profile.lineWidthCh}ch`}
             >
-              <div style={{ fontSize: '11px', opacity: 0.6, marginBottom: '6px', userSelect: 'none' }}>
+              <div
+                style={{
+                  fontSize: '11px',
+                  opacity: 0.7,
+                  marginBottom: '8px',
+                  userSelect: 'none',
+                }}
+              >
                 Column Width: {profile.lineWidthCh}ch (dashed line marks margin)
               </div>
               {renderInteractiveText()}

@@ -1,5 +1,5 @@
-const CACHE_NAME = 'dyslexia-reader-pwa-v2';
-const APP_SHELL = ['/', '/playground', '/studio', '/manifest.webmanifest'];
+const CACHE_NAME = 'dyslexia-reader-pwa-v3';
+const APP_SHELL = ['/', '/playground', '/studio', '/manifest.webmanifest', '/favicon.svg'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -7,15 +7,16 @@ self.addEventListener('install', (event) => {
       await cache.addAll(APP_SHELL).catch(() => {});
       try {
         const res = await fetch('/');
+        if (!res.ok) return;
         const html = await res.text();
         const assetUrls = [...html.matchAll(/(?:src|href)=["'](\/assets\/[^"']+)["']/g)].map(
           (match) => match[1],
         );
         if (assetUrls.length > 0) {
-          await cache.addAll(assetUrls);
+          await cache.addAll(assetUrls).catch(() => {});
         }
       } catch {
-        // Ignorar si se instala sin conexión
+        // Ignore precache errors when installing offline.
       }
     }),
   );
@@ -36,13 +37,16 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
-  if (url.pathname.startsWith('/api/')) return;
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/oauth/')) return;
 
   event.respondWith(
     fetch(event.request)
       .then((networkResponse) => {
-        const copy = networkResponse.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+        if (networkResponse.ok && networkResponse.type === 'basic') {
+          const copy = networkResponse.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)).catch(() => {});
+        }
         return networkResponse;
       })
       .catch(async () => {

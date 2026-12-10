@@ -29,17 +29,44 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
     });
   };
 
-  return (
-    <div style={{ padding: '20px', border: '1px solid #ccc', borderRadius: '8px', maxWidth: '380px', width: '100%', boxSizing: 'border-box', textAlign: 'left' }}>
-      <h2 style={{ marginTop: 0 }}>Reading Profile Editor</h2>
+  const selectStyle = {
+    width: '100%',
+    padding: '8px 10px',
+    marginTop: '4px',
+    borderRadius: '6px',
+    border: '1px solid #CBD5E1',
+    backgroundColor: '#FFFFFF',
+    color: '#0F172A',
+    fontSize: '14px',
+  } as const;
 
-      <div style={{ marginBottom: '15px' }}>
-        <label htmlFor="font-family-select"><b>Font Family:</b> </label>
+  return (
+    <div
+      style={{
+        padding: '20px',
+        border: '1px solid #CBD5E1',
+        borderRadius: '10px',
+        backgroundColor: '#FFFFFF',
+        color: '#0F172A',
+        maxWidth: '380px',
+        width: '100%',
+        boxSizing: 'border-box',
+        textAlign: 'left',
+      }}
+    >
+      <h2 style={{ marginTop: 0, marginBottom: '14px', color: '#0F172A' }}>
+        Reading Profile Editor
+      </h2>
+
+      <div style={{ marginBottom: '14px' }}>
+        <label htmlFor="font-family-select" style={{ fontSize: '14px', color: '#0F172A' }}>
+          <b>Font Family:</b>
+        </label>
         <select
           id="font-family-select"
           value={profile.fontFamily}
           onChange={(e) => updateField('fontFamily', e.target.value as FontFamily)}
-          style={{ width: '100%', padding: '8px', marginTop: '4px' }}
+          style={selectStyle}
         >
           <option value="Lexend">Lexend</option>
           <option value="OpenDyslexic">OpenDyslexic</option>
@@ -47,8 +74,10 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
         </select>
       </div>
 
-      <div style={{ marginBottom: '15px' }}>
-        <label htmlFor="font-size-range"><b>Font Size:</b> {profile.fontSizePt}pt</label>
+      <div style={{ marginBottom: '14px' }}>
+        <label htmlFor="font-size-range" style={{ fontSize: '14px', color: '#0F172A' }}>
+          <b>Font Size:</b> {profile.fontSizePt}pt
+        </label>
         <input
           id="font-size-range"
           type="range"
@@ -61,8 +90,10 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
         />
       </div>
 
-      <div style={{ marginBottom: '15px' }}>
-        <label htmlFor="letter-spacing-range"><b>Letter Spacing:</b> {profile.letterSpacingEm.toFixed(2)}em</label>
+      <div style={{ marginBottom: '14px' }}>
+        <label htmlFor="letter-spacing-range" style={{ fontSize: '14px', color: '#0F172A' }}>
+          <b>Letter Spacing:</b> {profile.letterSpacingEm.toFixed(2)}em
+        </label>
         <input
           id="letter-spacing-range"
           type="range"
@@ -75,8 +106,10 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
         />
       </div>
 
-      <div style={{ marginBottom: '15px' }}>
-        <label htmlFor="word-spacing-range"><b>Word Spacing:</b> {profile.wordSpacingEm.toFixed(2)}em</label>
+      <div style={{ marginBottom: '14px' }}>
+        <label htmlFor="word-spacing-range" style={{ fontSize: '14px', color: '#0F172A' }}>
+          <b>Word Spacing:</b> {profile.wordSpacingEm.toFixed(2)}em
+        </label>
         <input
           id="word-spacing-range"
           type="range"
@@ -89,8 +122,10 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
         />
       </div>
 
-      <div style={{ marginBottom: '15px' }}>
-        <label htmlFor="line-height-range"><b>Line Height:</b> {profile.lineHeight.toFixed(1)}</label>
+      <div style={{ marginBottom: '14px' }}>
+        <label htmlFor="line-height-range" style={{ fontSize: '14px', color: '#0F172A' }}>
+          <b>Line Height:</b> {profile.lineHeight.toFixed(1)}
+        </label>
         <input
           id="line-height-range"
           type="range"
@@ -103,10 +138,12 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
         />
       </div>
 
-      <div style={{ marginBottom: '15px' }}>
+      <div style={{ marginBottom: '14px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-          <label htmlFor="line-width-range"><b>Line Width:</b> {profile.lineWidthCh}ch</label>
-          <span style={{ fontSize: '11px', color: '#666' }}>Optimal: 45–65ch</span>
+          <label htmlFor="line-width-range" style={{ fontSize: '14px', color: '#0F172A' }}>
+            <b>Line Width:</b> {profile.lineWidthCh}ch
+          </label>
+          <span style={{ fontSize: '12px', color: '#475569' }}>Optimal: 45–65ch</span>
         </div>
         <input
           id="line-width-range"
@@ -120,13 +157,15 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
         />
       </div>
 
-      <div style={{ marginBottom: '15px' }}>
-        <label htmlFor="theme-select"><b>Color Theme:</b> </label>
+      <div style={{ marginBottom: '14px' }}>
+        <label htmlFor="theme-select" style={{ fontSize: '14px', color: '#0F172A' }}>
+          <b>Color Theme:</b>
+        </label>
         <select
           id="theme-select"
           value={profile.theme}
           onChange={(e) => updateField('theme', e.target.value as ColorTheme)}
-          style={{ width: '100%', padding: '8px', marginTop: '4px' }}
+          style={selectStyle}
         >
           {(Object.keys(COLOR_THEME_PALETTES) as ColorTheme[]).map((themeKey) => (
             <option key={themeKey} value={themeKey}>
@@ -136,50 +175,60 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
         </select>
       </div>
 
-      <hr style={{ margin: '20px 0' }} />
-      <h3 style={{ marginTop: 0 }}>Interactive Reading Aids</h3>
+      <hr style={{ margin: '18px 0', border: 'none', borderTop: '1px solid #E2E8F0' }} />
+      <h3 style={{ marginTop: 0, marginBottom: '12px', color: '#0F172A' }}>
+        Interactive Reading Aids
+      </h3>
 
-      <div style={{ marginBottom: '10px' }}>
-        <label style={{ cursor: 'pointer' }}>
+      <div style={{ marginBottom: '10px', fontSize: '14px', color: '#1E293B' }}>
+        <label style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px' }}>
           <input
             type="checkbox"
             checked={profile.aids.bionicReading}
             onChange={(e) => updateAid('bionicReading', e.target.checked)}
           />
-          {' '}<b>Bionic Reading</b> (Bold word prefixes)
+          <span>
+            <b>Bionic Reading</b> (Bold word prefixes)
+          </span>
         </label>
       </div>
 
-      <div style={{ marginBottom: '10px' }}>
-        <label style={{ cursor: 'pointer' }}>
+      <div style={{ marginBottom: '10px', fontSize: '14px', color: '#1E293B' }}>
+        <label style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px' }}>
           <input
             type="checkbox"
             checked={profile.aids.readingRuler}
             onChange={(e) => updateAid('readingRuler', e.target.checked)}
           />
-          {' '}<b>Reading Ruler</b> (Mouse spotlight tracking)
+          <span>
+            <b>Reading Ruler</b> (Mouse spotlight tracking)
+          </span>
         </label>
       </div>
 
-      <div style={{ marginBottom: '10px' }}>
-        <label style={{ cursor: 'pointer' }}>
+      <div style={{ marginBottom: '10px', fontSize: '14px', color: '#1E293B' }}>
+        <label style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px' }}>
           <input
             type="checkbox"
             checked={profile.aids.bimodalHighlighting}
             onChange={(e) => updateAid('bimodalHighlighting', e.target.checked)}
           />
-          {' '}<b>Bimodal Highlighting</b> (Word sync during speech)
+          <span>
+            <b>Bimodal Highlighting</b> (Word sync during speech)
+          </span>
         </label>
       </div>
 
-      <div style={{ marginBottom: '10px' }}>
-        <label style={{ cursor: 'pointer' }}>
+      <div style={{ marginBottom: '4px', fontSize: '14px', color: '#1E293B' }}>
+        <label style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px' }}>
           <input
             type="checkbox"
             checked={syllableSplit}
             onChange={(e) => onSyllableSplitChange(e.target.checked)}
           />
-          {' '}<b>Syllable Splitting</b> (Web preview only)
+          <span>
+            <b>Syllable Splitting</b> (Web preview only)
+          </span>
         </label>
       </div>
     </div>
