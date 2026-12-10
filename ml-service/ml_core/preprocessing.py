@@ -85,11 +85,13 @@ def _ruled_line_mask(mask: np.ndarray, rule_kernel_w: int | None = None) -> np.n
     return cv2.bitwise_and(rule_band, cv2.bitwise_not(vertical_strokes))
 
 
-def inpaint_ruled_lines(cleaned_gray: np.ndarray) -> np.ndarray:
+def inpaint_ruled_lines(
+    cleaned_gray: np.ndarray, *, max_rule_intensity: int = 115
+) -> np.ndarray:
     """Remove dark horizontal notebook rules while preserving pencil and vertical strokes."""
     paper_level = float(np.median(cleaned_gray))
     # Only target genuinely dark horizontal rules (avoiding faint gray pencil strokes).
-    dark_rule_threshold = min(115, max(10, int(paper_level) - 120))
+    dark_rule_threshold = min(max_rule_intensity, max(10, int(paper_level) - 120))
     dark_mask = np.where(cleaned_gray <= dark_rule_threshold, 255, 0).astype(np.uint8)
     rule_mask = _ruled_line_mask(dark_mask, rule_kernel_w=max(45, dark_mask.shape[1] // 8))
     if np.count_nonzero(rule_mask) == 0:
@@ -272,4 +274,5 @@ def preprocess_page(image_bytes: bytes) -> list[LineCrop]:
     gray = cv2.cvtColor(decode_image(image_bytes), cv2.COLOR_BGR2GRAY)
     cleaned = remove_shadows(normalize_polarity(gray))
     deskewed, _ = deskew_image(cleaned)
-    return segment_lines(inpaint_ruled_lines(deskewed))
+    # Use ultra-conservative dark-rule inpainting on real photos so gray pencil strokes stay crisp.
+    return segment_lines(inpaint_ruled_lines(deskewed, max_rule_intensity=10))
