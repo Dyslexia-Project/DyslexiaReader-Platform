@@ -29,6 +29,21 @@ The downloader uses Hugging Face resolve URLs via Python's standard-library
 PP-OCRv6 small detector ONNX model, add `--with-detector`. The recognition service reads
 `models/ppocrv6/inference.onnx` and `models/ppocrv6/dict.txt` when `MODEL_DIR=models`.
 
+## Contextual reranker (local INT8 ONNX masked LM)
+
+Export the quantized multilingual masked-LM reranker (Issue `#77`, Task 4.3) into
+`models/reranker/` once:
+
+```bash
+python -m training.export_reranker_onnx --output-dir models/reranker
+```
+
+The post-processor loads `models/reranker/model_int8.onnx` (falling back to `model.onnx`)
+plus its tokenizer when `ENABLE_CONTEXTUAL_RERANKER=true` (default) and `MODEL_DIR=models`.
+When the weights are absent or disabled it transparently falls back to the fast rule-based
+candidate path, so the service never requires the reranker to be present. Benchmark the two
+paths side by side with `python -m training.benchmark --ablate-reranker`.
+
 ## Testing
 
 ```bash

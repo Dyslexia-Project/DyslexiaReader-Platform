@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import resource
 import time
 import unicodedata
 from argparse import ArgumentParser
@@ -14,9 +15,8 @@ from pathlib import Path
 
 import numpy as np
 
+from ml_core.contextual_reranker import OnnxMaskedLmReranker
 from ml_core.models.base import HandwritingRecognizer
-from ml_core.models.crnn import CrnnOnnxRecognizer
-from ml_core.models.trocr_onnx import TrOcrOnnxRecognizer
 from ml_core.postprocessor import DyslexiaPostProcessor
 from training.dataset import HandwritingSample, add_dataset_arguments, samples_for_split
 
@@ -39,6 +39,11 @@ def _edit_distance(reference: Sequence[str], hypothesis: Sequence[str]) -> int:
 
 def _rate(numerator: int, denominator: int) -> float | None:
     return numerator / denominator if denominator else None
+
+
+def _peak_rss_mib() -> float:
+    """Process peak resident set size in MiB (``ru_maxrss`` is KiB on Linux)."""
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
 
 
 @dataclass(slots=True)
@@ -92,6 +97,7 @@ def _summarize(rows: list[_Evaluation]) -> dict[str, int | float | None]:
         ),
         "p50_latency_ms": float(p50),
         "p95_latency_ms": float(p95),
+        "peak_rss_mib": _peak_rss_mib(),
     }
 
 
@@ -141,8 +147,15 @@ def main(argv: list[str] | None = None) -> None:
     parser = ArgumentParser(description=__doc__)
     add_dataset_arguments(parser)
     parser.add_argument("--model-dir", type=Path, default=Path("models"))
-    parser.add_argument("--engine", choices=("both", "crnn", "trocr"), default="both")
+    parser.add_argument(
+        "--engine", choices=("all", "both", "crnn", "trocr", "ppocrv6"), default="all"
+    )
     parser.add_argument("--limit", type=int)
+    parser.add_argument(
+        "--ablate-reranker",
+        action="store_true",
+        help="Run each engine twice: rule_only (no reranker) and with_reranker (ONNX MLM)",
+    )
     parser.add_argument(
         "--split-manifest",
         type=Path,
@@ -159,14 +172,52 @@ def main(argv: list[str] | None = None) -> None:
         parser.error(str(exc))
     if not samples:
         parser.error("no held-out lines; supply enough synthetic writers or a real writer map")
-    engine_types = {"crnn": CrnnOnnxRecognizer, "trocr": TrOcrOnnxRecognizer}
-    results = {}
-    post_processor = DyslexiaPostProcessor()
+    def _selected(engine_name: str) -> bool:
+        # "all"/"both" run every engine; "both" is retained for backward compatibility.
+        return args.engine in ("all", "both") or args.engine == engine_name
+
+    # Import only the engines under test. Importing the CRNN trainer also loads Torch
+    # when installed, which would inflate the PP-OCRv6 ONNX benchmark's process RSS.
+    engine_types: dict[str, type[HandwritingRecognizer]] = {}
+    if _selected("crnn"):
+        from ml_core.models.crnn import CrnnOnnxRecognizer
+
+        engine_types["crnn"] = CrnnOnnxRecognizer
+    if _selected("trocr"):
+        from ml_core.models.trocr_onnx import TrOcrOnnxRecognizer
+
+        engine_types["trocr"] = TrOcrOnnxRecognizer
+    if _selected("ppocrv6"):
+        from ml_core.models.ppocr_v6_onnx import PpOcrV6OnnxRecognizer
+
+        engine_types["ppocrv6"] = PpOcrV6OnnxRecognizer
+
+    # One post-processor variant per run. With --ablate-reranker we contrast the fast
+    # rule-only path against the ONNX masked-LM reranker path for every loaded engine.
+    if args.ablate_reranker:
+        reranker = OnnxMaskedLmReranker(model_dir=args.model_dir)
+        variants = {
+            "rule_only": DyslexiaPostProcessor(reranker=None),
+            "with_reranker": DyslexiaPostProcessor(reranker=reranker),
+        }
+    else:
+        variants = {"default": DyslexiaPostProcessor()}
+
+    results: dict = {}
     for engine_name, engine_type in engine_types.items():
-        if args.engine in ("both", engine_name):
-            engine = engine_type(model_dir=args.model_dir)
-            results[engine.engine_name] = benchmark_engine(engine, samples, post_processor)
-    print(json.dumps({"dataset": args.dataset, "split": "test", "engines": results}, indent=2))
+        engine = engine_type(model_dir=args.model_dir)
+        # Key by the CLI engine name: crnn and ppocrv6 share the same engine_name label.
+        if args.ablate_reranker:
+            results[engine_name] = {
+                variant_name: benchmark_engine(engine, samples, post_processor)
+                for variant_name, post_processor in variants.items()
+            }
+        else:
+            results[engine_name] = benchmark_engine(engine, samples, variants["default"])
+    report = {"dataset": args.dataset, "split": "test", "engines": results}
+    if args.ablate_reranker:
+        report["reranker_loaded"] = reranker.is_loaded
+    print(json.dumps(report, indent=2))
 
 
 if __name__ == "__main__":
