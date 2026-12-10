@@ -1,0 +1,33 @@
+# Optional until the ML service from PR #76 is merged.
+services:
+  ml-weights:
+    image: dyslexia-ml-local
+    build:
+      context: ${ML_SERVICE_DIR:-./ml-service}
+    user: "0:0"
+    volumes:
+      - ml-models:/app/models
+    command:
+      - sh
+      - -ec
+      - |
+        if [ ! -s /app/models/ppocrv6/inference.onnx ] || [ ! -s /app/models/ppocrv6/dict.txt ]; then
+          python -m training.download_ppocrv6 --output-dir /app/models/ppocrv6
+        fi
+        chown -R 10001:10001 /app/models
+
+  ml-service:
+    image: dyslexia-ml-local
+    environment:
+      MODEL_DIR: /app/models
+      DEFAULT_MODEL: ppocrv6
+    volumes:
+      - ml-models:/app/models:ro
+    ports:
+      - "127.0.0.1:${ML_PORT:-8000}:8000"
+    depends_on:
+      ml-weights:
+        condition: service_completed_successfully
+
+volumes:
+  ml-models:
