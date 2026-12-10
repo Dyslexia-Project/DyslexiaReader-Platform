@@ -157,7 +157,7 @@ def _split_tall_band_by_valleys(
         return [(top, bottom)]
 
     profile = np.count_nonzero(mask[top:bottom], axis=1).astype(np.float32)
-    smooth_k = min(21, max(5, (band_h // 60) | 1))
+    smooth_k = min(31, max(5, (band_h // 60) | 1))
     kernel = np.ones(smooth_k, dtype=np.float32) / smooth_k
     smooth = np.convolve(profile, kernel, mode="same")
 
