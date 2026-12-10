@@ -1,4 +1,4 @@
-name: Platform CI
+name: Platform delivery CI
 
 on:
   push:
