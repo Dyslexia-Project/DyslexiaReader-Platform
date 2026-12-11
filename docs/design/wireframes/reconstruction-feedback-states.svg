@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1600" viewBox="0 0 1600 1600" role="img" aria-labelledby="sheet-title sheet-desc">
+<title id="sheet-title">Reconstruction · visible assistance, user control</title>
+<desc id="sheet-desc">Six mockups show literal dird, assisted bird with a dotted underline and solid focus ring, a passive tooltip, an interactive review dialog, Sepia and Dark High-Contrast variants, and reverted transcription retained after mode changes. Equivalent descriptions are in reconstruction-feedback.md.</desc>
+<style>text{font-family:Arial,Helvetica,sans-serif;fill:#263548} .title{font-size:34px;font-weight:700;fill:#14243A} .panel-title{font-size:23px;font-weight:700;fill:#14243A} .body{font-size:18px} .small{font-size:16px} .label{font-size:16px;font-weight:700} .read{font-size:28px;fill:#111111} .caption{font-size:16px;fill:#374B60}</style>
+<rect x="0" y="0" width="1600" height="1600" rx="0" fill="#F1F4F7" stroke="none" stroke-width="1"/>
+<text x="48" y="65" class="title">Reconstruction · visible assistance, user control</text>
+<text x="48" y="101" class="body">Literal Transcription preserves the machine output. Assisted Reading applies suggestions and your explicit decisions.</text>
+<g id="state-01"><title>Literal Transcription</title>
+<rect x="48" y="150" width="728" height="420" rx="14" fill="#FFFFFF" stroke="#CAD2DA" stroke-width="1"/>
+<text x="72" y="185" class="panel-title">01  Literal Transcription</text>
+<line x1="48" y1="204" x2="776" y2="204" stroke="#CAD2DA" stroke-width="1"/>
+<rect x="49" y="520" width="726" height="49" rx="0" fill="#E8EEF4" stroke="none" stroke-width="1"/>
+<text x="70" y="550" class="caption">R62-04 · Raw transcription is immutable; the mode is not a diagnosis.</text>
+<text x="72" y="242" class="label">● Literal Transcription     ○ Assisted Reading Mode</text>
+<rect x="72" y="273" width="680" height="118" rx="8" fill="#FFFDD0" stroke="#70644D" stroke-width="1"/>
+<text x="92" y="325" class="read">The dird is here.</text>
+<text x="92" y="363" class="small">Machine transcription</text>
+<text x="72" y="425" class="body">This text may differ from the original handwriting.</text>
+<text x="72" y="451" class="body">Compare the source image if a word seems unexpected.</text>
+<rect x="72" y="466" width="218" height="40" rx="7" fill="#FFFFFF" stroke="#63758A" stroke-width="1"/>
+<text x="86" y="492" class="small" fill="#263548" style="fill:#263548">Review suggestions (1)</text>
+</g>
+<g id="state-02"><title>Assisted Reading Mode · default</title>
+<rect x="824" y="150" width="728" height="420" rx="14" fill="#FFFFFF" stroke="#CAD2DA" stroke-width="1"/>
+<text x="848" y="185" class="panel-title">02  Assisted Reading Mode · default</text>
+<line x1="824" y1="204" x2="1552" y2="204" stroke="#CAD2DA" stroke-width="1"/>
+<rect x="825" y="520" width="726" height="49" rx="0" fill="#E8EEF4" stroke="none" stroke-width="1"/>
+<text x="846" y="550" class="caption">R62-01 · Dotted marker = suggestion; solid outline = keyboard focus.</text>
+<text x="848" y="242" class="label">○ Literal Transcription     ● Assisted Reading Mode</text>
+<rect x="848" y="273" width="680" height="118" rx="8" fill="#FFFDD0" stroke="#70644D" stroke-width="1"/>
+<text x="868" y="325" class="read">The bird is here.</text>
+<line x1="924" y1="335" x2="973" y2="335" stroke="#70644D" stroke-width="2" stroke-dasharray="1 5" stroke-linecap="round"/>
+<rect x="918" y="294" width="63" height="51" rx="5" fill="none" stroke="#155EEF" stroke-width="3"/>
+<text x="868" y="372" class="small">Suggested words are marked. You can keep the transcription.</text>
+<rect x="848" y="416" width="182" height="28" rx="10" fill="#E7EFEB" stroke="none" stroke-width="1"/>
+<text x="858" y="436" class="small" fill="#205A47" style="fill:#205A47">Suggested reading</text>
+<rect x="848" y="466" width="218" height="40" rx="7" fill="#FFFFFF" stroke="#63758A" stroke-width="1"/>
+<text x="862" y="492" class="small" fill="#263548" style="fill:#263548">Review suggestions (1)</text>
+</g>
+<g id="state-03"><title>Passive explanation · hover or focus</title>
+<rect x="48" y="610" width="728" height="420" rx="14" fill="#FFFFFF" stroke="#CAD2DA" stroke-width="1"/>
+<text x="72" y="645" class="panel-title">03  Passive explanation · hover or focus</text>
+<line x1="48" y1="664" x2="776" y2="664" stroke="#CAD2DA" stroke-width="1"/>
+<rect x="49" y="980" width="726" height="49" rx="0" fill="#E8EEF4" stroke="none" stroke-width="1"/>
+<text x="70" y="1010" class="caption">R62-02 · No action buttons inside the tooltip; Escape dismisses it.</text>
+<rect x="72" y="689" width="680" height="238" rx="8" fill="#FFFDD0" stroke="#70644D" stroke-width="1"/>
+<text x="92" y="737" class="read">The bird is here.</text>
+<line x1="148" y1="746" x2="197" y2="746" stroke="#70644D" stroke-width="2" stroke-dasharray="1 5" stroke-linecap="round"/>
+<rect x="92" y="774" width="633" height="126" rx="8" fill="#FFF8E7" stroke="#70644D" stroke-width="1"/>
+<text x="112" y="808" class="panel-title">Written: dird → Read as: bird</text>
+<text x="112" y="842" class="small">“Written” means the machine transcription here.</text>
+<text x="112" y="868" class="small">Check the image if it seems different.</text>
+<text x="72" y="957" class="small">Tap or activate Review suggestions to change a decision.</text>
+</g>
+<g id="state-04"><title>Interactive review · named dialog</title>
+<rect x="824" y="610" width="728" height="420" rx="14" fill="#FFFFFF" stroke="#CAD2DA" stroke-width="1"/>
+<text x="848" y="645" class="panel-title">04  Interactive review · named dialog</text>
+<line x1="824" y1="664" x2="1552" y2="664" stroke="#CAD2DA" stroke-width="1"/>
+<rect x="825" y="980" width="726" height="49" rx="0" fill="#E8EEF4" stroke="none" stroke-width="1"/>
+<text x="846" y="1010" class="caption">R62-03 · Focus starts on heading; Close restores the initiating control.</text>
+<rect x="848" y="682" width="680" height="283" rx="9" fill="#FFF8E7" stroke="#70644D" stroke-width="2"/>
+<text x="868" y="717" class="panel-title">Review suggested reading</text>
+<text x="1384" y="717" class="small">1 of 1</text>
+<text x="868" y="754" class="body">Written: dird      →      Read as: bird</text>
+<text x="868" y="785" class="small">Machine transcription; not verified handwriting.</text>
+<rect x="868" y="804" width="224" height="40" rx="7" fill="#155EEF" stroke="#155EEF" stroke-width="1"/>
+<text x="882" y="830" class="small" fill="#FFFFFF" style="fill:#FFFFFF">Use suggested reading</text>
+<rect x="1106" y="804" width="208" height="40" rx="7" fill="#FFFFFF" stroke="#63758A" stroke-width="1"/>
+<text x="1120" y="830" class="small" fill="#263548" style="fill:#263548">Keep transcription</text>
+<rect x="1328" y="804" width="176" height="40" rx="7" fill="#EFF3F7" stroke="#63758A" stroke-width="1"/>
+<text x="1342" y="830" class="small" fill="#59697A" style="fill:#59697A">Reset decision</text>
+<text x="868" y="875" class="small">Current state: Not reviewed</text>
+<rect x="868" y="900" width="105" height="40" rx="7" fill="#EFF3F7" stroke="#63758A" stroke-width="1"/>
+<text x="882" y="926" class="small" fill="#59697A" style="fill:#59697A">Previous</text>
+<rect x="985" y="900" width="85" height="40" rx="7" fill="#EFF3F7" stroke="#63758A" stroke-width="1"/>
+<text x="999" y="926" class="small" fill="#59697A" style="fill:#59697A">Next</text>
+<rect x="1390" y="900" width="114" height="40" rx="7" fill="#FFFFFF" stroke="#63758A" stroke-width="1"/>
+<text x="1404" y="926" class="small" fill="#263548" style="fill:#263548">Close</text>
+</g>
+<g id="state-05"><title>Same meaning across themes</title>
+<rect x="48" y="1070" width="728" height="420" rx="14" fill="#FFFFFF" stroke="#CAD2DA" stroke-width="1"/>
+<text x="72" y="1105" class="panel-title">05  Same meaning across themes</text>
+<line x1="48" y1="1124" x2="776" y2="1124" stroke="#CAD2DA" stroke-width="1"/>
+<rect x="49" y="1440" width="726" height="49" rx="0" fill="#E8EEF4" stroke="none" stroke-width="1"/>
+<text x="70" y="1470" class="caption">R62-01 · Keep text, dotted provenance and focus distinct in every theme.</text>
+<rect x="72" y="1150" width="328" height="242" rx="8" fill="#F4ECD8" stroke="#75634F" stroke-width="1"/>
+<text x="90" y="1186" class="label" fill="#3B3026" style="fill:#3B3026">SEPIA</text>
+<text x="90" y="1239" class="read" fill="#3B3026" style="fill:#3B3026">The bird is here.</text>
+<line x1="146" y1="1248" x2="195" y2="1248" stroke="#75634F" stroke-width="2" stroke-dasharray="1 5" stroke-linecap="round"/>
+<rect x="140" y="1208" width="63" height="51" rx="5" fill="none" stroke="#174EA6" stroke-width="3"/>
+<text x="90" y="1299" class="small" fill="#3B3026" style="fill:#3B3026">Dotted: suggested reading</text>
+<text x="90" y="1327" class="small" fill="#3B3026" style="fill:#3B3026">Solid: keyboard focus</text>
+<rect x="424" y="1150" width="328" height="242" rx="8" fill="#121212" stroke="#A0A0A0" stroke-width="1"/>
+<text x="442" y="1186" class="label" fill="#F5F5F5" style="fill:#F5F5F5">DARK HIGH-CONTRAST</text>
+<text x="442" y="1239" class="read" fill="#F5F5F5" style="fill:#F5F5F5">The bird is here.</text>
+<line x1="498" y1="1248" x2="547" y2="1248" stroke="#A0A0A0" stroke-width="2" stroke-dasharray="1 5" stroke-linecap="round"/>
+<rect x="492" y="1208" width="63" height="51" rx="5" fill="none" stroke="#FFD166" stroke-width="3"/>
+<text x="442" y="1299" class="small" fill="#F5F5F5" style="fill:#F5F5F5">No red or grading cues</text>
+<text x="442" y="1327" class="small" fill="#F5F5F5" style="fill:#F5F5F5">No animation required</text>
+<text x="72" y="1420" class="small">Forced colors: system colors; keep dotted and solid shapes.</text>
+</g>
+<g id="state-06"><title>Keep transcription · decision retained</title>
+<rect x="824" y="1070" width="728" height="420" rx="14" fill="#FFFFFF" stroke="#CAD2DA" stroke-width="1"/>
+<text x="848" y="1105" class="panel-title">06  Keep transcription · decision retained</text>
+<line x1="824" y1="1124" x2="1552" y2="1124" stroke="#CAD2DA" stroke-width="1"/>
+<rect x="825" y="1440" width="726" height="49" rx="0" fill="#E8EEF4" stroke="none" stroke-width="1"/>
+<text x="846" y="1470" class="caption">R62-04 / 06 · A text change stops stale audio and clears its highlights.</text>
+<text x="848" y="1162" class="label">○ Literal Transcription     ● Assisted Reading Mode</text>
+<rect x="848" y="1193" width="680" height="90" rx="8" fill="#FFFDD0" stroke="#70644D" stroke-width="1"/>
+<text x="868" y="1248" class="read">The dird is here.</text>
+<rect x="848" y="1306" width="198" height="28" rx="10" fill="#E7EFEB" stroke="none" stroke-width="1"/>
+<text x="858" y="1326" class="small" fill="#205A47" style="fill:#205A47">Using transcription</text>
+<text x="848" y="1359" class="body">Switching modes does not erase your choice.</text>
+<text x="848" y="1385" class="body">Use suggested reading can restore “bird” in review.</text>
+<rect x="848" y="1391" width="174" height="40" rx="7" fill="#FFFFFF" stroke="#63758A" stroke-width="1"/>
+<text x="862" y="1417" class="small" fill="#263548" style="fill:#263548">Review decision</text>
+<rect x="1038" y="1391" width="180" height="40" rx="7" fill="#FFFFFF" stroke="#63758A" stroke-width="1"/>
+<text x="1052" y="1417" class="small" fill="#263548" style="fill:#263548">Play current text</text>
+</g>
+<text x="48" y="1544" class="body">Illustrative dird → bird example. Suggestions are interpretations, not grades or verified statements about the writer.</text>
+<text x="48" y="1576" class="small">Issue #62 • Editable vector mockups • Proposed UX, not implemented screens or audit evidence</text>
+</svg>

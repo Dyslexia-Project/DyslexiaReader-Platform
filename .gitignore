@@ -1,0 +1,15 @@
+# Python virtual environment
+.venv/
+
+# macOS system files
+.DS_Store
+
+# IDE directories
+.idea/
+.vscode/
+
+# Local environment secrets
+.env
+.env.*
+**/.env
+**/.env.*

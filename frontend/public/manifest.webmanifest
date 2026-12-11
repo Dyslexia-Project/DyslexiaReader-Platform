@@ -1,0 +1,16 @@
+{
+  "name": "DyslexiaReader Platform",
+  "short_name": "DyslexiaReader",
+  "description": "Accessible reading playground and handwriting/document reconstruction studio.",
+  "start_url": "/playground",
+  "display": "standalone",
+  "background_color": "#FFFFFF",
+  "theme_color": "#155EEF",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
