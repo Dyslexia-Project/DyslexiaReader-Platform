@@ -40,15 +40,17 @@ public class DocumentExtractionController {
     @PostMapping(value = "/extract", consumes = MediaType.MULTIPART_FORM_DATA_VALUE,
             produces = MediaType.APPLICATION_JSON_VALUE)
     @ResponseStatus(HttpStatus.OK)
-    @Operation(summary = "Extract text from a PDF, DOCX, or UTF-8 TXT upload",
-            description = "Uploads are processed transiently. PDF page numbers reflect source pages; DOCX and TXT are returned as ordered segments without invented page numbers. Scanned PDF pages are rasterized and passed to the configured OCR adapter when available.")
+    @Operation(summary = "Extract text from PDF, DOCX, TXT, PNG, or JPEG uploads",
+            description = "Uploads are processed transiently. Scanned PDF pages and direct image uploads are rasterized and sent to the configured OCR adapter when available. Image uploads accept imageType HANDWRITTEN_IMAGE or PRINTED_IMAGE; use model ppocrv6 for printed images.")
     public DocumentExtractionResponse extract(
             @Parameter(description = "PDF, DOCX, UTF-8 TXT, PNG, or JPEG file", required = true)
             @RequestPart("file") MultipartFile file,
             @Parameter(description = "Output language", example = "en-US")
             @RequestParam(defaultValue = "en-US") String language,
-            @Parameter(description = "Handwriting model for scanned PDF pages", example = "trocr")
-            @RequestParam(defaultValue = "trocr") String model) throws IOException {
+            @Parameter(description = "OCR model: trocr, crnn, or ppocrv6", example = "trocr")
+            @RequestParam(defaultValue = "trocr") String model,
+            @Parameter(description = "Classification for direct image uploads", example = "HANDWRITTEN_IMAGE")
+            @RequestParam(defaultValue = "HANDWRITTEN_IMAGE") String imageType) throws IOException {
         if (file.isEmpty()) throw new org.springframework.web.server.ResponseStatusException(
                 HttpStatus.BAD_REQUEST, "Uploaded file is empty");
         if (file.getSize() > MAX_BYTES) throw new org.springframework.web.server.ResponseStatusException(
@@ -67,7 +69,7 @@ public class DocumentExtractionController {
             throw new org.springframework.web.server.ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE,
                     "File extension and MIME type do not match; expected " + accepted.mimeType());
 
-        return service.extract(originalName, file.getBytes(), accepted.format(), language, model);
+        return service.extract(file.getBytes(), accepted.format(), language, model, imageType);
     }
 
     private record AcceptedType(DocumentExtractionResponse.Format format, String mimeType) { }

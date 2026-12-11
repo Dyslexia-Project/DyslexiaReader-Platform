@@ -26,7 +26,7 @@ public class ProfileSyncService {
         this.users = users;
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public VersionedProfile get(String subject) {
         UserAccount user = users.getOrCreate(subject);
         return profiles.findByOwnerUserId(user.getId())

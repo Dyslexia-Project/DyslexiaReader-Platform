@@ -34,9 +34,11 @@ import java.util.Optional;
 
 @Service
 public class DocumentExtractionService {
+    private static final String PAGE_SEPARATOR = "\n\n";
     private static final Map<String, String> LANGUAGES = Map.of(
             "en-US", "en-US", "en-GB", "en-GB", "ro-RO", "ro-RO", "bilingual-en-ro", "bilingual-en-ro");
-    private static final Map<String, String> MODELS = Map.of("trocr", "trocr", "crnn", "crnn");
+    private static final Map<String, String> MODELS = Map.of(
+            "trocr", "trocr", "crnn", "crnn", "ppocrv6", "ppocrv6");
 
     private final HandwritingOcrClient ocrClient;
     private final int maxPages;
@@ -50,17 +52,17 @@ public class DocumentExtractionService {
         this.renderDpi = renderDpi;
     }
 
-    public DocumentExtractionResponse extract(String filename, byte[] bytes,
-            DocumentExtractionResponse.Format format, String language, String model) {
+    public DocumentExtractionResponse extract(byte[] bytes,
+            DocumentExtractionResponse.Format format, String language, String model, String imageSourceType) {
         if (bytes.length == 0) throw badRequest("Uploaded file is empty");
         if (!LANGUAGES.containsKey(language)) throw badRequest("Unsupported language; choose en-US, en-GB, ro-RO, or bilingual-en-ro");
-        if (!MODELS.containsKey(model)) throw badRequest("Unsupported OCR model; choose trocr or crnn");
+        if (!MODELS.containsKey(model)) throw badRequest("Unsupported OCR model; choose trocr, crnn, or ppocrv6");
         try {
             return switch (format) {
                 case PDF -> extractPdf(bytes, language, model);
                 case DOCX -> extractDocx(bytes, language);
                 case TXT -> extractText(bytes, language);
-                case IMAGE -> extractImage(bytes, language, model);
+                case IMAGE -> extractImage(bytes, language, model, imageSourceType);
             };
         } catch (ResponseStatusException exception) {
             throw exception;
@@ -100,7 +102,7 @@ public class DocumentExtractionService {
                     Optional<HandwritingOcrClient.OcrResult> result;
                     try {
                         result = ocrClient.isAvailable()
-                                ? ocrClient.recognizePng(png, model, language)
+                                ? ocrClient.recognizePng(png, model, language, "SCANNED_PDF")
                                 : Optional.empty();
                     } catch (IOException exception) {
                         throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
@@ -130,8 +132,8 @@ public class DocumentExtractionService {
                 reconstructedPages.add(text);
             }
         }
-        String rawText = String.join("\n\n", rawPages);
-        String reconstructedText = String.join("\n\n", reconstructedPages);
+        String rawText = String.join(PAGE_SEPARATOR, rawPages);
+        String reconstructedText = String.join(PAGE_SEPARATOR, reconstructedPages);
         String engine = fallbackUsed ? "mock-fallback" : (ocrEngine == null ? "pdfbox-native" : ocrEngine);
         double confidence = pages.stream().mapToDouble(DocumentExtractionResponse.ExtractedPage::confidence)
                 .average().orElse(0.0);
@@ -167,21 +169,26 @@ public class DocumentExtractionService {
         return oneLogicalPage("PLAIN_TEXT", "utf8-plain", language, text, 1.0);
     }
 
-    private DocumentExtractionResponse extractImage(byte[] bytes, String language, String model) throws IOException {
+    private DocumentExtractionResponse extractImage(byte[] bytes, String language, String model,
+            String imageSourceType) throws IOException {
+        if (!List.of("HANDWRITTEN_IMAGE", "PRINTED_IMAGE").contains(imageSourceType))
+            throw badRequest("Image sourceType must be HANDWRITTEN_IMAGE or PRINTED_IMAGE");
         BufferedImage image = readBoundedImage(bytes);
         byte[] png = toPng(image);
         Optional<HandwritingOcrClient.OcrResult> result;
         try {
-            result = ocrClient.isAvailable() ? ocrClient.recognizePng(png, model, language) : Optional.empty();
+            result = ocrClient.isAvailable()
+                    ? ocrClient.recognizePng(png, model, language, imageSourceType)
+                    : Optional.empty();
         } catch (IOException exception) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                     "Handwriting OCR service is unavailable", exception);
         }
         if (result.isEmpty())
-            return oneLogicalPage("HANDWRITTEN_IMAGE", "mock-fallback", language, "", 0.0);
+            return oneLogicalPage(imageSourceType, "mock-fallback", language, "", 0.0);
         HandwritingOcrClient.OcrResult recognized = result.get();
         validateOcrResult(recognized);
-        return new DocumentExtractionResponse(1, "HANDWRITTEN_IMAGE", recognized.extractionEngine(), language, 1,
+        return new DocumentExtractionResponse(1, imageSourceType, recognized.extractionEngine(), language, 1,
                 recognized.rawText(), recognized.reconstructedText(), recognized.confidence(),
                 List.of(new DocumentExtractionResponse.ExtractedPage(1, recognized.reconstructedText(),
                         recognized.confidence())), recognized.wordSpans());
@@ -225,7 +232,7 @@ public class DocumentExtractionService {
 
     private static int reconstructedLength(List<String> previousPages) {
         return previousPages.stream().mapToInt(String::length).sum()
-                + Math.max(0, previousPages.size() - 1) * 2;
+                + Math.max(0, previousPages.size() - 1) * PAGE_SEPARATOR.length();
     }
 
     private static void validateOcrResult(HandwritingOcrClient.OcrResult result) {

@@ -6,7 +6,7 @@ import java.util.Optional;
 public interface HandwritingOcrClient {
     boolean isAvailable();
 
-    Optional<OcrResult> recognizePng(byte[] pngBytes, String model, String language) throws IOException;
+    Optional<OcrResult> recognizePng(byte[] pngBytes, String model, String language, String sourceType) throws IOException;
 
     record OcrResult(String rawText, String reconstructedText, double confidence,
                      String extractionEngine,

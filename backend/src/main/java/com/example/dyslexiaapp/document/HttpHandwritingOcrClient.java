@@ -18,13 +18,14 @@ public class HttpHandwritingOcrClient implements HandwritingOcrClient {
     @Override public boolean isAvailable() { return true; }
 
     @Override
-    public Optional<OcrResult> recognizePng(byte[] pngBytes, String model, String language) throws IOException {
+    public Optional<OcrResult> recognizePng(byte[] pngBytes, String model, String language, String sourceType) throws IOException {
         MultipartBodyBuilder parts = new MultipartBodyBuilder();
         parts.part("file", new ByteArrayResource(pngBytes) {
             @Override public String getFilename() { return "scanned-page.png"; }
         }).contentType(MediaType.IMAGE_PNG);
         parts.part("model", model);
         parts.part("language", language);
+        parts.part("source_type", sourceType);
         try {
             MlRecognitionResponse body = restClient.post()
                     .uri("/ml/v1/handwriting/recognize")
@@ -38,19 +39,15 @@ public class HttpHandwritingOcrClient implements HandwritingOcrClient {
                     : body.wordSpans().stream().map(span -> new DocumentExtractionResponse.ReconstructedWordSpan(
                             span.start(), span.end(), span.literalText(), span.reconstructedText(),
                             span.confidence(), span.correctionKind())).toList();
-            String engine = switch (model) {
-                case "trocr" -> "trocr-onnx";
-                case "crnn" -> "crnn-bilstm-ctc";
-                default -> throw new IOException("Unsupported model requested for OCR");
-            };
-            return Optional.of(new OcrResult(body.rawText(), body.reconstructedText(), body.confidence(), engine, spans));
+            return Optional.of(new OcrResult(body.rawText(), body.reconstructedText(), body.overallConfidence(),
+                    body.extractionEngine(), spans));
         } catch (RestClientException exception) {
             throw new IOException("ML handwriting recognition request failed", exception);
         }
     }
 
     private record MlRecognitionResponse(String rawText, String reconstructedText,
-            double confidence, List<MlWordSpan> wordSpans) { }
+            double overallConfidence, String extractionEngine, List<MlWordSpan> wordSpans) { }
     private record MlWordSpan(int start, int end, String literalText, String reconstructedText,
             double confidence, String correctionKind) { }
 }
