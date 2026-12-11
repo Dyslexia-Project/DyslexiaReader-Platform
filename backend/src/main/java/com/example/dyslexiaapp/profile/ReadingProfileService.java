@@ -32,7 +32,7 @@ public class ReadingProfileService {
     }
 
     public String share(Map<String, Object> profile) {
-        validate(profile);
+        validateProfile(profile);
         String code = newUniqueCode();
         repository.save(new ReadingProfile(UUID.randomUUID(), "Shared profile", code, false, profile, Instant.now()));
         return code;
@@ -53,7 +53,7 @@ public class ReadingProfileService {
         return code;
     }
 
-    private void validate(Map<String, Object> profile) {
+    public void validateProfile(Map<String, Object> profile) {
         if (profile == null) invalid("Profile must be a JSON object");
         requireExactFields(profile, PROFILE_FIELDS, "profile");
         requireNumber(profile.get("schemaVersion"), "schemaVersion", 1, 1, true);

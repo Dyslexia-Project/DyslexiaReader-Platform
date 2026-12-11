@@ -9,4 +9,5 @@ public interface ReadingProfileRepository extends JpaRepository<ReadingProfile, 
     List<ReadingProfile> findAllByPresetTrueOrderByDisplayNameAsc();
     Optional<ReadingProfile> findByShareCode(String shareCode);
     boolean existsByShareCode(String shareCode);
+    Optional<ReadingProfile> findByOwnerUserId(UUID ownerUserId);
 }
