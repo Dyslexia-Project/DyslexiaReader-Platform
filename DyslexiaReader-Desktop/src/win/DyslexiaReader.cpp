@@ -1,62 +1,205 @@
+#include "AuthAndProfileSync.hpp"   // Must be included first (loads winsock2.h before windows.h)
 #include <windows.h>
-#include <roapi.h> // Para RoInitialize
-#include <shellapi.h> // Para System Tray
-#include <shlobj.h> // Para %LOCALAPPDATA%
+#include <roapi.h>                  // For RoInitialize
+#include <shellapi.h>               // For System Tray
+#include <shlobj.h>                 // For %LOCALAPPDATA%
 #include <string>
 #include <fstream>
-#include "json.hpp" // Librería externa para JSON
+#include "json.hpp"                 // External JSON library
+#include "FileImport.hpp"           // Local file import module (Ctrl+O and Drag-and-Drop)
+#include "ScreenSnipAndUpload.hpp"  // Screen snip, Append Next Snip, and async WinHTTP upload
 
-// Identificadores para nuestra aplicación
+// Application identifiers
 #define ID_TRAY_ICON 1001
 #define WM_TRAYICON (WM_USER + 1)
 #define IDM_CAPTURE 2001
 #define IDM_CLIPBOARD 2002
 #define IDM_TOGGLE_MODE 2003
 #define IDM_EXIT 2004
+#define IDM_OPEN_FILE 2005
+#define IDM_CAPTURE_HANDWRITING 2006
+#define IDM_APPEND_SNIP 2007
+#define IDM_SIGN_IN 2008
+#define IDM_SIGN_OUT 2009
+#define IDM_SYNC_PROFILE 2010
 
 #define HOTKEY_CAPTURE 1
 #define HOTKEY_CLIPBOARD 2
+#define HOTKEY_HANDWRITING 3
+#define HOTKEY_APPEND_TOGGLE 4
 
+HINSTANCE g_hInstance = NULL;
 HWND hwndFloating = NULL;
 HWND hwndFocus = NULL;
 bool isFocusMode = false;
+bool g_hasUserContent = false;
+bool g_isSignedIn = false;
+std::wstring g_loadedText = L"Drag and drop a file (.txt, .pdf, .docx, image) here, press Ctrl+O to open, or Ctrl+Shift+H for handwriting snip.";
 
-// 5. Función para guardar y cargar configuración en %LOCALAPPDATA%
-void ManageSettings(bool save) {
-    char localAppData[MAX_PATH];
-    if (SUCCEEDED(SHGetFolderPathA(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, localAppData))) {
-        std::string path = std::string(localAppData) + "\\DyslexiaReader";
-        CreateDirectoryA(path.c_str(), NULL); // Crea la carpeta si no existe
-        path += "\\reading-profile.json";
-        ////////////////
-        nlohmann::json perfil;
-        perfil["mode"] = "floating";
-        perfil["fontSize"] = 18;
+void UpdateReaderTitle(const std::wstring& status) {
+    if (!hwndFloating) return;
+    std::wstring title = L"Floating Reader - " + status;
+    if (ScreenSnipAndUpload::g_appendNextSnip.load()) {
+        title += L" [Append: ON]";
+    }
+    if (g_isSignedIn) {
+        title += L" [Signed In]";
+    }
+    SetWindowTextW(hwndFloating, title.c_str());
+}
 
-        std::ofstream archivo_salida(path);
-        if (archivo_salida.is_open()) {
-            archivo_salida << perfil.dump(4); // El 4 indenta el texto para que sea legible
-            archivo_salida.close();
-        }
-        /////////////////
+void ApplyExtractedOrLoadedText(const std::wstring& newText, bool append) {
+    if (append && g_hasUserContent && !g_loadedText.empty()) {
+        g_loadedText += L"\r\n\r\n" + newText;
+    }
+    else {
+        g_loadedText = newText;
+    }
+    g_hasUserContent = true;
+
+    if (hwndFloating) {
+        ShowWindow(hwndFloating, SW_SHOW);
+        InvalidateRect(hwndFloating, NULL, TRUE);
+    }
+    if (hwndFocus && isFocusMode) {
+        InvalidateRect(hwndFocus, NULL, TRUE);
     }
 }
 
-// Procedimiento de ventana (Maneja los eventos, clics y atajos de teclado)
+// Global callbacks for local and remote file import
+FileImport::ImportCallbacks g_importCallbacks = {
+    // 1. Immediate offline loading for .txt files
+    [](const std::wstring& text, const std::wstring& /*path*/) {
+        ApplyExtractedOrLoadedText(text, ScreenSnipAndUpload::g_appendNextSnip.load());
+    },
+    // 2. Async WinHTTP upload for .pdf, .docx, .png, .jpg, .webp
+    [](const std::wstring& path) {
+        UpdateReaderTitle(L"Uploading document to extraction service...");
+        ScreenSnipAndUpload::UploadLocalFileAsync(
+            hwndFloating,
+            path,
+            ScreenSnipAndUpload::g_appendNextSnip.load());
+    },
+    // 3. Status feedback in the window title bar
+    [](const std::wstring& msg) {
+        UpdateReaderTitle(msg);
+    }
+};
+
+// Initialize persisted session and profile cache on startup
+void InitializeSessionAndProfile() {
+    AuthAndProfileSync::ReadingProfile cachedProfile;
+    AuthAndProfileSync::LoadLocalProfileCache(cachedProfile);
+    {
+        std::lock_guard<std::mutex> lock(AuthAndProfileSync::g_stateMutex);
+        AuthAndProfileSync::g_currentProfile = cachedProfile;
+    }
+    AuthAndProfileSync::SaveLocalProfileCache(cachedProfile);
+
+    AuthAndProfileSync::TokenSet storedTokens;
+    if (AuthAndProfileSync::LoadTokensSecurely(storedTokens)) {
+        {
+            std::lock_guard<std::mutex> lock(AuthAndProfileSync::g_stateMutex);
+            AuthAndProfileSync::g_tokens = storedTokens;
+        }
+        ScreenSnipAndUpload::g_backendConfig.bearerToken = AuthAndProfileSync::Utf8ToWide(storedTokens.accessToken);
+        g_isSignedIn = true;
+    }
+}
+
+// Main window procedure
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
     switch (uMsg) {
+    case WM_CREATE: {
+        DragAcceptFiles(hwnd, TRUE);
+        return 0;
+    }
+
+    case WM_DROPFILES: {
+        FileImport::HandleDropFiles(reinterpret_cast<HDROP>(wParam), g_importCallbacks);
+        return 0;
+    }
+
+    case WM_EXTRACTION_COMPLETE: {
+        auto* res = reinterpret_cast<ScreenSnipAndUpload::ExtractionResult*>(lParam);
+        if (res) {
+            if (res->success) {
+                ApplyExtractedOrLoadedText(res->extractedText, res->appendMode);
+                UpdateReaderTitle(res->statusMessage);
+            }
+            else {
+                UpdateReaderTitle(res->statusMessage);
+            }
+            delete res;
+        }
+        return 0;
+    }
+
+    case WM_AUTH_COMPLETE: {
+        auto* authRes = reinterpret_cast<AuthAndProfileSync::AuthResult*>(lParam);
+        if (authRes) {
+            if (authRes->success) {
+                g_isSignedIn = true;
+                ScreenSnipAndUpload::g_backendConfig.bearerToken = authRes->accessToken;
+                UpdateReaderTitle(authRes->statusMessage);
+                // Pull latest reading profile immediately after sign-in
+                AuthAndProfileSync::PullProfileAsync(hwndFloating);
+            }
+            else {
+                UpdateReaderTitle(authRes->statusMessage);
+            }
+            delete authRes;
+        }
+        return 0;
+    }
+
+    case WM_PROFILE_SYNCED: {
+        auto* syncRes = reinterpret_cast<AuthAndProfileSync::ProfileSyncResult*>(lParam);
+        if (syncRes) {
+            UpdateReaderTitle(syncRes->statusMessage);
+            if (syncRes->success && hwndFloating) {
+                InvalidateRect(hwndFloating, NULL, TRUE);
+            }
+            delete syncRes;
+        }
+        return 0;
+    }
+
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        InflateRect(&rc, -16, -16);
+        SetBkMode(hdc, TRANSPARENT);
+        DrawTextW(hdc, g_loadedText.c_str(), -1, &rc, DT_LEFT | DT_TOP | DT_WORDBREAK);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+
     case WM_HOTKEY: {
-        // 3. Manejo de atajos globales
         if (wParam == HOTKEY_CAPTURE) {
-            // Ctrl + Shift + Space presionado: Lanzar recorte de pantalla
+            UpdateReaderTitle(L"Select screen region...");
+            ScreenSnipAndUpload::StartScreenSnip(g_hInstance, hwndFloating, false);
+        }
+        else if (wParam == HOTKEY_HANDWRITING) {
+            UpdateReaderTitle(L"Select handwriting region...");
+            ScreenSnipAndUpload::StartScreenSnip(g_hInstance, hwndFloating, true);
+        }
+        else if (wParam == HOTKEY_APPEND_TOGGLE) {
+            bool nextState = !ScreenSnipAndUpload::g_appendNextSnip.load();
+            ScreenSnipAndUpload::g_appendNextSnip.store(nextState);
+            UpdateReaderTitle(nextState ? L"Append Next Snip enabled" : L"Append Next Snip disabled");
         }
         else if (wParam == HOTKEY_CLIPBOARD) {
-            // Ctrl + Shift + V presionado: Leer portapapeles
             if (OpenClipboard(nullptr)) {
-                HANDLE hData = GetClipboardData(CF_UNICODETEXT);
+                HANDLE hData = GetClipboardData(13); // 13 = CF_UNICODETEXT
                 if (hData != nullptr) {
                     wchar_t* text = static_cast<wchar_t*>(GlobalLock(hData));
-                    // Procesar el texto para el lector...
+                    if (text) {
+                        ApplyExtractedOrLoadedText(text, ScreenSnipAndUpload::g_appendNextSnip.load());
+                        UpdateReaderTitle(L"Loaded text from clipboard");
+                    }
                     GlobalUnlock(hData);
                 }
                 CloseClipboard();
@@ -66,15 +209,32 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
     }
 
     case WM_TRAYICON: {
-        // 2. Manejo de clics en el icono de la bandeja del sistema
         if (lParam == WM_RBUTTONUP) {
             POINT pt;
             GetCursorPos(&pt);
             HMENU hMenu = CreatePopupMenu();
-            InsertMenu(hMenu, -1, MF_BYPOSITION | MF_STRING, IDM_CAPTURE, L"Capture Screen");
-            InsertMenu(hMenu, -1, MF_BYPOSITION | MF_STRING, IDM_CLIPBOARD, L"Read Clipboard");
-            InsertMenu(hMenu, -1, MF_BYPOSITION | MF_STRING, IDM_TOGGLE_MODE, L"Switch Mode");
-            InsertMenu(hMenu, -1, MF_BYPOSITION | MF_STRING, IDM_EXIT, L"Exit");
+            InsertMenuW(hMenu, -1, MF_BYPOSITION | MF_STRING, IDM_OPEN_FILE, L"Open File... (Ctrl+O)");
+            InsertMenuW(hMenu, -1, MF_BYPOSITION | MF_STRING, IDM_CAPTURE, L"Capture Screen (Ctrl+Shift+Space)");
+            InsertMenuW(hMenu, -1, MF_BYPOSITION | MF_STRING, IDM_CAPTURE_HANDWRITING, L"Handwriting Snip (Ctrl+Shift+H)");
+
+            UINT appendFlags = MF_BYPOSITION | MF_STRING | (ScreenSnipAndUpload::g_appendNextSnip.load() ? MF_CHECKED : MF_UNCHECKED);
+            InsertMenuW(hMenu, -1, appendFlags, IDM_APPEND_SNIP, L"Append Next Snip (Ctrl+Shift+A)");
+
+            InsertMenuW(hMenu, -1, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
+            InsertMenuW(hMenu, -1, MF_BYPOSITION | MF_STRING, IDM_CLIPBOARD, L"Read Clipboard (Ctrl+Shift+V)");
+            InsertMenuW(hMenu, -1, MF_BYPOSITION | MF_STRING, IDM_TOGGLE_MODE, L"Switch Mode");
+
+            InsertMenuW(hMenu, -1, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
+            if (!g_isSignedIn) {
+                InsertMenuW(hMenu, -1, MF_BYPOSITION | MF_STRING, IDM_SIGN_IN, L"Sign In (OAuth PKCE)");
+            }
+            else {
+                InsertMenuW(hMenu, -1, MF_BYPOSITION | MF_STRING, IDM_SYNC_PROFILE, L"Sync Profile Now (ETag)");
+                InsertMenuW(hMenu, -1, MF_BYPOSITION | MF_STRING, IDM_SIGN_OUT, L"Sign Out");
+            }
+
+            InsertMenuW(hMenu, -1, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
+            InsertMenuW(hMenu, -1, MF_BYPOSITION | MF_STRING, IDM_EXIT, L"Exit");
 
             SetForegroundWindow(hwnd);
             TrackPopupMenu(hMenu, TPM_BOTTOMALIGN | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd, NULL);
@@ -84,8 +244,43 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
     }
 
     case WM_COMMAND: {
-        // Ejecutar la acción seleccionada en el menú del System Tray
-        if (LOWORD(wParam) == IDM_EXIT) {
+        UINT cmd = LOWORD(wParam);
+        if (cmd == IDM_OPEN_FILE) {
+            FileImport::OpenFileDialog(hwndFloating, g_importCallbacks);
+        }
+        else if (cmd == IDM_CAPTURE) {
+            UpdateReaderTitle(L"Select screen region...");
+            ScreenSnipAndUpload::StartScreenSnip(g_hInstance, hwndFloating, false);
+        }
+        else if (cmd == IDM_CAPTURE_HANDWRITING) {
+            UpdateReaderTitle(L"Select handwriting region...");
+            ScreenSnipAndUpload::StartScreenSnip(g_hInstance, hwndFloating, true);
+        }
+        else if (cmd == IDM_APPEND_SNIP) {
+            bool nextState = !ScreenSnipAndUpload::g_appendNextSnip.load();
+            ScreenSnipAndUpload::g_appendNextSnip.store(nextState);
+            UpdateReaderTitle(nextState ? L"Append Next Snip enabled" : L"Append Next Snip disabled");
+        }
+        else if (cmd == IDM_SIGN_IN) {
+            UpdateReaderTitle(L"Opening browser for OAuth PKCE sign-in...");
+            AuthAndProfileSync::StartPkceLoginAsync(hwndFloating);
+        }
+        else if (cmd == IDM_SIGN_OUT) {
+            AuthAndProfileSync::ClearStoredTokens();
+            ScreenSnipAndUpload::g_backendConfig.bearerToken.clear();
+            g_isSignedIn = false;
+            UpdateReaderTitle(L"Signed out and cleared encrypted credentials");
+        }
+        else if (cmd == IDM_SYNC_PROFILE) {
+            UpdateReaderTitle(L"Syncing reading profile (ETag/If-Match)...");
+            AuthAndProfileSync::ReadingProfile current;
+            {
+                std::lock_guard<std::mutex> lock(AuthAndProfileSync::g_stateMutex);
+                current = AuthAndProfileSync::g_currentProfile;
+            }
+            AuthAndProfileSync::PushProfileWithETagAsync(hwndFloating, current);
+        }
+        else if (cmd == IDM_EXIT) {
             PostQuitMessage(0);
         }
         return 0;
@@ -95,60 +290,65 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
         PostQuitMessage(0);
         return 0;
     }
-    return DefWindowProc(hwnd, uMsg, wParam, lParam);
+    return DefWindowProcW(hwnd, uMsg, wParam, lParam);
 }
 
-// 1. Punto de entrada de la aplicación
-int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR pCmdLine, int nCmdShow) {
-    // Inicializar COM en modo multihilo (Requisito AC-1)
-    HRESULT hr = RoInitialize(RO_INIT_MULTITHREADED);
+// Application entry point
+int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pCmdLine*/, int /*nCmdShow*/) {
+    g_hInstance = hInstance;
+    RoInitialize(RO_INIT_MULTITHREADED);
 
-    // Registrar la clase de ventana oculta (para manejar los mensajes del sistema)
-    WNDCLASS wc = { 0 };
+    WNDCLASSW wc = { 0 };
     wc.lpfnWndProc = WindowProc;
     wc.hInstance = hInstance;
+    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     wc.lpszClassName = L"DyslexiaReaderHiddenWin";
-    RegisterClass(&wc);
+    RegisterClassW(&wc);
 
-    HWND hwndMessage = CreateWindowEx(0, wc.lpszClassName, L"MessageWindow", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, hInstance, NULL);
+    HWND hwndMessage = CreateWindowExW(0, wc.lpszClassName, L"MessageWindow", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, hInstance, NULL);
 
-    // 2. Configurar el System Tray (Icono al lado del reloj)
-    NOTIFYICONDATA nid = { 0 };
-    nid.cbSize = sizeof(NOTIFYICONDATA);
+    // Configure System Tray icon
+    NOTIFYICONDATAW nid = { 0 };
+    nid.cbSize = sizeof(NOTIFYICONDATAW);
     nid.hWnd = hwndMessage;
     nid.uID = ID_TRAY_ICON;
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = WM_TRAYICON;
-    nid.hIcon = LoadIcon(NULL, IDI_APPLICATION); // Icono por defecto
+    nid.hIcon = LoadIcon(NULL, IDI_APPLICATION);
     wcscpy_s(nid.szTip, L"Dyslexia Reader");
-    Shell_NotifyIcon(NIM_ADD, &nid);
+    Shell_NotifyIconW(NIM_ADD, &nid);
 
-    // 3. Registrar Atajos Globales (Hotkeys)
-    // MOD_CONTROL = Ctrl, MOD_SHIFT = Shift
+    // Register global hotkeys
     RegisterHotKey(hwndMessage, HOTKEY_CAPTURE, MOD_CONTROL | MOD_SHIFT, VK_SPACE);
-    RegisterHotKey(hwndMessage, HOTKEY_CLIPBOARD, MOD_CONTROL | MOD_SHIFT, 0x56); // 0x56 es la tecla 'V'
+    RegisterHotKey(hwndMessage, HOTKEY_CLIPBOARD, MOD_CONTROL | MOD_SHIFT, 0x56);     // 'V'
+    RegisterHotKey(hwndMessage, HOTKEY_HANDWRITING, MOD_CONTROL | MOD_SHIFT, 0x48);   // 'H'
+    RegisterHotKey(hwndMessage, HOTKEY_APPEND_TOGGLE, MOD_CONTROL | MOD_SHIFT, 0x41); // 'A'
 
-    // 4. Crear las ventanas (Floating y Focus - Ocultas por defecto)
-    // Floating: WS_EX_TOPMOST asegura que siempre esté arriba de otras apps
-    hwndFloating = CreateWindowEx(WS_EX_TOPMOST, wc.lpszClassName, L"Floating Reader", WS_OVERLAPPEDWINDOW, 100, 100, 400, 300, NULL, NULL, hInstance, NULL);
+    // Create Floating and Focus reader windows
+    hwndFloating = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, L"Floating Reader", WS_OVERLAPPEDWINDOW, 100, 100, 560, 380, NULL, NULL, hInstance, NULL);
+    ShowWindow(hwndFloating, SW_SHOW);
 
-    // Focus: Pantalla completa, sin bordes (WS_POPUP)
     int screenWidth = GetSystemMetrics(SM_CXSCREEN);
     int screenHeight = GetSystemMetrics(SM_CYSCREEN);
-    hwndFocus = CreateWindowEx(WS_EX_TOPMOST, wc.lpszClassName, L"Focus Reader", WS_POPUP, 0, 0, screenWidth, screenHeight, NULL, NULL, hInstance, NULL);
+    hwndFocus = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, L"Focus Reader", WS_POPUP, 0, 0, screenWidth, screenHeight, NULL, NULL, hInstance, NULL);
 
-    // Cargar configuraciones (Requisito 5)
-    ManageSettings(false);
-
-    // Bucle de mensajes (Mantiene la aplicación viva esperando eventos)
-    MSG msg = { 0 };
-    while (GetMessage(&msg, NULL, 0, 0)) {
-        TranslateMessage(&msg);
-        DispatchMessage(&msg);
+    InitializeSessionAndProfile();
+    if (g_isSignedIn) {
+        UpdateReaderTitle(L"Restored encrypted session");
     }
 
-    // Limpieza al cerrar
-    Shell_NotifyIcon(NIM_DELETE, &nid);
+    // Main message loop
+    MSG msg = { 0 };
+    while (GetMessageW(&msg, NULL, 0, 0)) {
+        if (msg.message == WM_KEYDOWN && msg.wParam == 'O' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+            FileImport::OpenFileDialog(hwndFloating, g_importCallbacks);
+            continue;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    Shell_NotifyIconW(NIM_DELETE, &nid);
     RoUninitialize();
     return 0;
 }
