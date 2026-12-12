@@ -8,6 +8,7 @@ sets and RO diacritic-equivalence groups).
 
 from __future__ import annotations
 
+import hashlib
 import time
 import unicodedata
 from importlib import resources
@@ -22,7 +23,7 @@ from ml_core.candidate_generator import (
     _diacritic_index,
     generate_candidates,
 )
-from ml_core.postprocessor import _lexicon_for
+from ml_core.postprocessor import lexicon_for
 
 
 def _candidate_words(literal: str, language: str, **kwargs) -> list[str]:
@@ -43,11 +44,29 @@ def _read_lexicon_text(name: str) -> str:
     return resources.files("ml_core.lexicons").joinpath(name).read_text(encoding="utf-8")
 
 
+# Pinned SHA-256 digests of the generated lexicon files (produced by
+# `uv run --no-project --with wordfreq==3.1.1 python training/build_lexicons.py`).
+_EXPECTED_LEXICON_SHA256 = {
+    "en_core.txt": "06ed16155ca148ec9cca55d797def9f5b2f2ce38ac116cfbb5579847fb32d99a",
+    "ro_core.txt": "e1f4c8434cee28394f1cdc9cc3bbac53b5c81db9ca998d2313ccc489b83ae294",
+}
+
+
 def test_lexicons_are_roughly_twenty_thousand_words() -> None:
-    en = _lexicon_for("en-US")
-    ro = _lexicon_for("ro-RO")
+    en = lexicon_for("en-US")
+    ro = lexicon_for("ro-RO")
     assert 19_000 <= len(en) <= 21_000
     assert 19_000 <= len(ro) <= 21_000
+
+
+def test_lexicons_match_pinned_sha256() -> None:
+    """Guard against accidental manual drift from training/build_lexicons.py."""
+    for name, expected in _EXPECTED_LEXICON_SHA256.items():
+        raw = resources.files("ml_core.lexicons").joinpath(name).read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == expected, (
+            f"{name} drifted from pinned build_lexicons.py output; "
+            "regenerate via training/build_lexicons.py and update _EXPECTED_LEXICON_SHA256"
+        )
 
 
 def test_romanian_lexicon_is_nfc_comma_below_only() -> None:
@@ -98,10 +117,10 @@ def test_no_digits_or_punctuation_in_generated_words(language: str, name: str) -
 def test_curated_words_preserved_across_expansion() -> None:
     # A representative slice of originally-curated words and the taxonomy fixtures must
     # still be in-vocabulary after expansion so test_postprocessor.py cannot regress.
-    en = _lexicon_for("en-US")
+    en = lexicon_for("en-US")
     for word in ("the", "school", "bird", "cannot", "somewhere", "tasmanian", "along"):
         assert word in en
-    ro = _lexicon_for("ro-RO")
+    ro = lexicon_for("ro-RO")
     for word in ("școală", "română", "fată", "față", "fata", "frumos", "lectură"):
         assert word in ro
 
@@ -147,7 +166,7 @@ def _time_once(literal: str, language: str) -> float:
 
 def test_delete_prefix_checks_the_full_word(monkeypatch) -> None:
     words = {"education": 1, "educatxyz": 2, "educatoinal": 3}
-    monkeypatch.setattr(candidate_generator, "_lexicon_for", lambda _: words)
+    monkeypatch.setattr(candidate_generator, "lexicon_for", lambda _: words)
     monkeypatch.setattr(candidate_generator, "_delete_index", _delete_index.__wrapped__)
 
     # All three prefixes match. Only these two words have a full delete-neighborhood hit.

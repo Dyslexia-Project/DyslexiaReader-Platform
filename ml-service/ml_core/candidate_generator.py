@@ -25,12 +25,12 @@ from functools import lru_cache
 
 from app.schemas import CorrectionKind, DocumentLanguage
 from ml_core.postprocessor import (
-    _candidate_cost,
-    _classify_edit,
-    _lexicon_for,
-    _nfc,
-    _phonetic_bridges,
-    _strip_diacritics,
+    candidate_cost,
+    classify_edit,
+    lexicon_for,
+    nfc,
+    phonetic_bridges,
+    strip_diacritics,
 )
 
 MAX_DELETE_DIST = 2
@@ -227,7 +227,7 @@ def _deletes(word: str, max_dist: int) -> set[str]:
 def _delete_index(language: DocumentLanguage) -> dict[str, list[str]]:
     """Index deletions of short prefixes to bound the per-language working set."""
     index: dict[str, list[str]] = {}
-    for word in _lexicon_for(language):
+    for word in lexicon_for(language):
         for variant in _deletes(word[:_DELETE_PREFIX_LENGTH], MAX_DELETE_DIST):
             index.setdefault(variant, []).append(word)
     return index
@@ -236,10 +236,10 @@ def _delete_index(language: DocumentLanguage) -> dict[str, list[str]]:
 @lru_cache(maxsize=4)
 def _diacritic_index(language: DocumentLanguage) -> dict[str, tuple[str, ...]]:
     """Map a diacritic-stripped key to all lexicon words sharing it (rank-sorted)."""
-    lexicon = _lexicon_for(language)
+    lexicon = lexicon_for(language)
     index: dict[str, list[str]] = {}
     for word in lexicon:
-        index.setdefault(_strip_diacritics(word), []).append(word)
+        index.setdefault(strip_diacritics(word), []).append(word)
     return {
         key: tuple(sorted(words, key=lambda w: lexicon[w]))
         for key, words in index.items()
@@ -293,11 +293,11 @@ def generate_candidates(
     recall does not depend on it here (abstention stays the post-processor's decision).
     """
     _ = confidence  # recall is confidence-independent in this stage.
-    normalized = _nfc(literal).lower()
+    normalized = nfc(literal).lower()
     if not normalized:
         return []
 
-    lexicon = _lexicon_for(language)
+    lexicon = lexicon_for(language)
 
     # word -> (best_cost, is_peer). Peers may override a non-peer with equal/greater cost
     # only by carrying the peer flag; we keep the minimum cost and OR the peer flag.
@@ -306,7 +306,7 @@ def generate_candidates(
     def _consider(word: str, *, is_peer: bool, override_cost: float | None = None) -> None:
         if word == normalized or word not in lexicon:
             return
-        cost = override_cost if override_cost is not None else _candidate_cost(normalized, word)
+        cost = override_cost if override_cost is not None else candidate_cost(normalized, word)
         if cost > max_cost:
             return
         prev = scored.get(word)
@@ -324,7 +324,7 @@ def generate_candidates(
     #    like `infeckshos -> infectious` are not excluded by the raw-distance budget.
     for variant in _transform_candidates(normalized):
         if variant in lexicon:
-            rule_cost = min(_candidate_cost(normalized, variant), _DYSLEXIC_RULE_COST)
+            rule_cost = min(candidate_cost(normalized, variant), _DYSLEXIC_RULE_COST)
             _consider(variant, is_peer=False, override_cost=rule_cost)
 
     # 3. Real-word confusable peers (valid words, flagged for the reranker).
@@ -337,7 +337,7 @@ def generate_candidates(
             else:
                 # Diacritic-equivalence peer: price by the shared edit cost, capped so a
                 # several-edit confusable is never dropped for exceeding max_cost.
-                peer_cost = min(_candidate_cost(normalized, peer), max_cost)
+                peer_cost = min(candidate_cost(normalized, peer), max_cost)
             _consider(peer, is_peer=True, override_cost=peer_cost)
 
     options = [
@@ -366,13 +366,13 @@ def _real_word_peers(
     """
     peers: set[tuple[str, bool]] = set()
     if language in ("ro-RO", "bilingual-en-ro"):
-        group = _diacritic_index(language).get(_strip_diacritics(normalized))
+        group = _diacritic_index(language).get(strip_diacritics(normalized))
         if group:
             peers.update((member, False) for member in group)
     if language in ("en-US", "en-GB", "bilingual-en-ro"):
         group = _en_confusable_index().get(normalized)
         if group:
-            lexicon = _lexicon_for(language)
+            lexicon = lexicon_for(language)
             peers.update((member, True) for member in group if member in lexicon)
     return {(word, curated) for word, curated in peers if word != normalized}
 
@@ -381,8 +381,8 @@ def _kind_for(
     normalized: str, word: str, language: DocumentLanguage, is_peer: bool
 ) -> CorrectionKind:
     """Classify a candidate's correction kind, preferring a specific mechanism."""
-    if normalized != word and _strip_diacritics(normalized) == _strip_diacritics(word):
+    if normalized != word and strip_diacritics(normalized) == strip_diacritics(word):
         return "DIACRITIC_RESTORATION"
-    if _phonetic_bridges(normalized, word):
+    if phonetic_bridges(normalized, word):
         return "PHONETIC_SPELLING"
-    return _classify_edit(normalized, word)
+    return classify_edit(normalized, word)

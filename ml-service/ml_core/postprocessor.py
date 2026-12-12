@@ -1097,3 +1097,23 @@ class DyslexiaPostProcessor:
         if literal[:1].isupper():
             return candidate[:1].upper() + candidate[1:]
         return candidate
+
+
+# Documented public helpers shared with ml_core.candidate_generator.
+nfc = _nfc
+lexicon_for = _lexicon_for
+candidate_cost = _candidate_cost
+classify_edit = _classify_edit
+strip_diacritics = _strip_diacritics
+phonetic_bridges = _phonetic_bridges
+
+__all__ = [
+    "DyslexiaPostProcessor",
+    "PostProcessResult",
+    "candidate_cost",
+    "classify_edit",
+    "lexicon_for",
+    "nfc",
+    "phonetic_bridges",
+    "strip_diacritics",
+]

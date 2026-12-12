@@ -4,7 +4,7 @@
 Run it with an isolated interpreter that has ``wordfreq`` available, without touching
 the service virtual environment (which pins a CPU build of torch)::
 
-    uv run --no-project --with wordfreq python training/build_lexicons.py
+    uv run --no-project --with wordfreq==3.1.1 python training/build_lexicons.py
 
 The generator expands ``ml_core/lexicons/en_core.txt`` and ``ml_core/lexicons/ro_core.txt``
 to roughly 20,000 frequency-ranked words each while guaranteeing these invariants:
@@ -26,6 +26,7 @@ to roughly 20,000 frequency-ranked words each while guaranteeing these invariant
 
 from __future__ import annotations
 
+import hashlib
 import sys
 import unicodedata
 from pathlib import Path
@@ -37,7 +38,7 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - exercised only outside the --with env
     sys.exit(
         "wordfreq is required. Run:\n"
-        "  uv run --no-project --with wordfreq python training/build_lexicons.py"
+        "  uv run --no-project --with wordfreq==3.1.1 python training/build_lexicons.py"
     )
 
 LEXICON_DIR = Path(__file__).resolve().parents[1] / "ml_core" / "lexicons"
@@ -224,9 +225,10 @@ def _build(lang: str, path: Path, wordfreq_lang: str) -> None:
     if "ş" in payload or "ţ" in payload:
         raise RuntimeError(f"{path.name} still contains legacy cedilla characters")
     path.write_bytes(encoded)
+    digest = hashlib.sha256(encoded).hexdigest()
     print(
         f"{path.name}: {len(existing)} preserved + {len(ordered_new)} new "
-        f"= {len(existing) + len(ordered_new)} words, {len(encoded)} bytes"
+        f"= {len(existing) + len(ordered_new)} words, {len(encoded)} bytes, sha256={digest}"
     )
 
 
