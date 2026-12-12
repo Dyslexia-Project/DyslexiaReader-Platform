@@ -458,10 +458,12 @@ class DyslexiaPostProcessor:
         overall = sum(confidences) / len(confidences) if confidences else 0.0
 
         # Hard invariant guarantee: every span must be an exact substring slice.
+        # Use an explicit check (not `assert`) so `python -O` cannot strip it.
         for span in spans:
-            assert reconstructed_text[span.start : span.end] == span.reconstructedText, (
-                "span offset invariant violated"
-            )
+            if reconstructed_text[span.start : span.end] != span.reconstructedText:
+                raise RuntimeError(
+                    f"span offset invariant violated at [{span.start}:{span.end}]"
+                )
 
         return PostProcessResult(
             raw_text=raw_text,

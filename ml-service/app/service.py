@@ -132,6 +132,10 @@ class HandwritingService:
     def available_models(self) -> list[RequestedModel]:
         return ["trocr", "crnn", "ppocrv6"]
 
+    def execution_device(self) -> str:
+        """Return the active inference device (all recognizers pin CPUExecutionProvider)."""
+        return "cpu"
+
     def weights_loaded(self) -> dict[str, bool]:
         """Report weight-load status per model without forcing a heavy import."""
         status: dict[str, bool] = {}

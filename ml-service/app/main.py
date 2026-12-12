@@ -77,6 +77,7 @@ def health(
         status=status,
         availableModels=service.available_models(),
         defaultModel=settings.DEFAULT_MODEL,
+        device=service.execution_device(),
         weightsLoaded=weights,
     )
 
