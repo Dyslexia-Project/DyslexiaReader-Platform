@@ -22,9 +22,13 @@ import unicodedata
 from dataclasses import dataclass, field
 from functools import cache, lru_cache
 from importlib import resources
+from typing import TYPE_CHECKING
 
 from app.schemas import CorrectionKind, DocumentLanguage, ReconstructedWordSpan
 from ml_core.models.base import LinePrediction
+
+if TYPE_CHECKING:
+    from ml_core.contextual_reranker import ContextualReranker
 
 # --------------------------------------------------------------------------------------
 # Confusion-matrix weights (PROJECT HYPOTHESIS weights, not calibrated frequencies).
@@ -124,6 +128,7 @@ _CORRECTION_CONFIDENCE: dict[str, float] = {
 _MAX_CANDIDATE_COST = 0.95
 
 _WORD_RE = re.compile(r"\w+", re.UNICODE)
+_SENTENCE_END_RE = re.compile(r"[.!?…]")
 
 
 @dataclass(slots=True)
@@ -134,6 +139,41 @@ class PostProcessResult:
     reconstructed_text: str
     word_spans: list[ReconstructedWordSpan] = field(default_factory=list)
     overall_confidence: float = 0.0
+
+
+@dataclass(slots=True)
+class _SlotDecision:
+    """A committed per-token decision produced by the contextual reranker pass.
+
+    ``reconstructed`` is the exact text to emit for the token. ``span_fields`` carries the
+    span payload (literalText, reconstructedText, confidence, correctionKind) when the
+    token should be annotated, or None when it is kept unchanged without a span.
+    """
+
+    literal: str
+    reconstructed: str
+    span_fields: tuple[str, str, float, CorrectionKind] | None
+
+
+@dataclass(slots=True)
+class _FlatToken:
+    """A single word token flattened across the page for context building."""
+
+    line_idx: int
+    tok_idx: int
+    literal: str
+    normalized: str
+    confidence: float
+    sentence_start: bool
+
+
+@dataclass(slots=True)
+class _SlotMeta:
+    """Reranker slot bookkeeping: the token, its vocab status, and its candidate list."""
+
+    token: _FlatToken
+    in_vocab: bool
+    candidates: list
 
 
 def _nfc(text: str) -> str:
@@ -328,8 +368,18 @@ def _is_mixed_case(token: str) -> bool:
 class DyslexiaPostProcessor:
     """Conservative EN/RO contextual reconstruction over HTR line predictions."""
 
-    def __init__(self, low_confidence_threshold: float = _KEEP_CONFIDENCE) -> None:
+    def __init__(
+        self,
+        low_confidence_threshold: float = _KEEP_CONFIDENCE,
+        *,
+        reranker: ContextualReranker | None = None,
+        oov_margin: float = 0.8,
+        realword_margin: float = 2.5,
+    ) -> None:
         self._low_confidence_threshold = low_confidence_threshold
+        self._reranker = reranker
+        self._oov_margin = oov_margin
+        self._realword_margin = realword_margin
 
     # -- public API ---------------------------------------------------------------
 
@@ -338,26 +388,46 @@ class DyslexiaPostProcessor:
         predictions: list[LinePrediction],
         language: DocumentLanguage = "en-US",
     ) -> PostProcessResult:
-        lexicon = _lexicon_for(language)
+        """Reconstruct literal predictions into clean text with provenance spans.
 
+        Fast path (no reranker or unloaded): each word is corrected independently via the
+        SymSpell-backed rule candidates. The contextual path scores eligible slots in
+        batches before committing decisions.
+        """
+        lexicon = _lexicon_for(language)
+        tokenized = [self._tokens_for_line(line) for line in predictions]
+
+        decisions: dict[tuple[int, int], _SlotDecision] = {}
+        if self._reranker is not None and self._reranker.is_loaded:
+            decisions = self._rerank_page(tokenized, lexicon, language)
+
+        return self._assemble(tokenized, lexicon, language, decisions)
+
+    def _assemble(
+        self,
+        tokenized: list[list[tuple[str, float, str]]],
+        lexicon: dict[str, int],
+        language: DocumentLanguage,
+        decisions: dict[tuple[int, int], _SlotDecision],
+    ) -> PostProcessResult:
+        """Emit raw/reconstructed text and spans, applying any precomputed slot decisions."""
         raw_parts: list[str] = []
         recon_parts: list[str] = []
         spans: list[ReconstructedWordSpan] = []
         confidences: list[float] = []
         cursor = 0  # running offset in the (joined) reconstructed text
 
-        for line_idx, line in enumerate(predictions):
+        for line_idx, tokens in enumerate(tokenized):
             if line_idx > 0:
                 # Newline separates lines in both raw and reconstructed text.
                 raw_parts.append("\n")
                 recon_parts.append("\n")
                 cursor += 1
 
-            tokens = self._tokens_for_line(line)
             line_raw_segments: list[str] = []
             line_recon_segments: list[str] = []
 
-            for literal, confidence, leading_ws in tokens:
+            for tok_idx, (literal, confidence, leading_ws) in enumerate(tokens):
                 # Emit leading whitespace/punctuation verbatim, including before the first
                 # token (e.g. an opening quote in `"Ifyou,"`), so nothing is dropped.
                 sep = leading_ws
@@ -366,9 +436,13 @@ class DyslexiaPostProcessor:
                     line_recon_segments.append(sep)
                     cursor += len(sep)
 
-                reconstructed, span = self._process_token(
-                    literal, confidence, lexicon, language, cursor
-                )
+                decision = decisions.get((line_idx, tok_idx))
+                if decision is not None:
+                    reconstructed, span = self._apply_decision(decision, cursor)
+                else:
+                    reconstructed, span = self._process_token(
+                        literal, confidence, lexicon, language, cursor
+                    )
                 line_raw_segments.append(literal)
                 line_recon_segments.append(reconstructed)
                 cursor += len(reconstructed)
@@ -396,6 +470,296 @@ class DyslexiaPostProcessor:
             reconstructed_text=reconstructed_text,
             word_spans=spans,
             overall_confidence=round(overall, 4),
+        )
+
+    @staticmethod
+    def _apply_decision(
+        decision: _SlotDecision, start: int
+    ) -> tuple[str, ReconstructedWordSpan | None]:
+        """Materialize a committed reranker decision into (text, optional span)."""
+        reconstructed = decision.reconstructed
+        if decision.span_fields is None:
+            return reconstructed, None
+        literal_text, recon_text, confidence, kind = decision.span_fields
+        span = ReconstructedWordSpan(
+            start=start,
+            end=start + len(reconstructed),
+            literalText=literal_text,
+            reconstructedText=recon_text,
+            confidence=round(confidence, 4),
+            correctionKind=kind,
+        )
+        return reconstructed, span
+
+    # -- contextual reranker path ---------------------------------------------------
+
+    def _rerank_page(
+        self,
+        tokenized: list[list[tuple[str, float, str]]],
+        lexicon: dict[str, int],
+        language: DocumentLanguage,
+    ) -> dict[tuple[int, int], _SlotDecision]:
+        """Two-pass contextual reconstruction over the whole page.
+
+        Pass 1 collects one :class:`SlotCandidateRequest` per eligible token (OOV tokens,
+        or in-vocab tokens with real-word confusable peers that sit in a line with at least
+        two other word tokens). Pass 2 scores every slot with a single reranker call and
+        commits a decision per token, applying the OOV and real-word acceptance guards.
+        """
+        from ml_core.contextual_reranker import (  # noqa: PLC0415
+            MAX_CONTEXT_WORDS,
+            SlotCandidateRequest,
+        )
+
+        # Track sentence boundaries across line breaks while keeping the original case.
+        flat: list[_FlatToken] = []
+        line_word_counts: list[int] = []
+        sentence_start = True
+        for line_idx, tokens in enumerate(tokenized):
+            count = 0
+            for tok_idx, (literal, confidence, separator) in enumerate(tokens):
+                if _SENTENCE_END_RE.search(separator):
+                    sentence_start = True
+                literal_nfc = _nfc(literal)
+                if not _WORD_RE.fullmatch(literal_nfc):
+                    if _SENTENCE_END_RE.search(literal_nfc):
+                        sentence_start = True
+                    continue
+                flat.append(
+                    _FlatToken(
+                        line_idx=line_idx,
+                        tok_idx=tok_idx,
+                        literal=literal_nfc,
+                        normalized=literal_nfc.lower(),
+                        confidence=confidence,
+                        sentence_start=sentence_start,
+                    )
+                )
+                sentence_start = False
+                count += 1
+            line_word_counts.append(count)
+
+        requests: list[SlotCandidateRequest] = []
+        slot_meta: dict[int, _SlotMeta] = {}
+        for position, token in enumerate(flat):
+            in_vocab = token.normalized in lexicon
+            candidates = self._slot_candidates(
+                token, in_vocab, line_word_counts[token.line_idx], language
+            )
+            if candidates is None:
+                continue
+            left = flat[max(0, position - MAX_CONTEXT_WORDS) : position]
+            right = flat[position + 1 : position + 1 + MAX_CONTEXT_WORDS]
+            slot_id = len(requests)
+            requests.append(
+                SlotCandidateRequest(
+                    slot_id=slot_id,
+                    left_context=" ".join(token.literal for token in left),
+                    right_context=" ".join(token.literal for token in right),
+                    candidates=[token.normalized, *[c.word for c in candidates]],
+                )
+            )
+            slot_meta[slot_id] = _SlotMeta(
+                token=token, in_vocab=in_vocab, candidates=candidates
+            )
+
+        if not requests:
+            return {}
+
+        scores = self._reranker.score_slots(requests)
+
+        decisions: dict[tuple[int, int], _SlotDecision] = {}
+        for slot_id, meta in slot_meta.items():
+            slot_scores = scores.get(slot_id, {})
+            decision = self._commit_slot(meta, slot_scores, lexicon, language)
+            if decision is not None:
+                decisions[(meta.token.line_idx, meta.token.tok_idx)] = decision
+        return decisions
+
+    def _slot_candidates(
+        self,
+        token: _FlatToken,
+        in_vocab: bool,
+        line_words: int,
+        language: DocumentLanguage,
+    ) -> list | None:
+        """Return the candidate options for an eligible slot, or None to skip reranking."""
+        from ml_core.candidate_generator import (  # noqa: PLC0415
+            _real_word_peers,
+            generate_candidates,
+        )
+
+        if any(ch.isdigit() for ch in token.literal) or _is_mixed_case(token.literal):
+            return None
+
+        title_case = token.literal.istitle()
+        if not in_vocab:
+            # With little context, keep the conservative rule decision for this slot.
+            protected_name = title_case and not token.sentence_start
+            if line_words < 3 or len(token.literal) <= 2 or protected_name:
+                return None
+            # OOV token: structural/phonetic candidates, no real-word peers.
+            options = generate_candidates(
+                token.literal,
+                language=language,
+                confidence=token.confidence,
+                top_k=8,
+                max_cost=1.75,
+                include_real_word_peers=False,
+            )
+            return options or None
+
+        # In-vocab real-word replacement is only considered with enough surrounding
+        # context: at least two OTHER word tokens on the line (so a standalone "fata"
+        # always abstains). Only explicit confusable peers are eligible.
+        if line_words < 3 or (title_case and token.confidence >= 0.92):
+            return None
+        if not _real_word_peers(token.normalized, language):
+            return None
+        options = generate_candidates(
+            token.literal,
+            language=language,
+            confidence=token.confidence,
+            top_k=8,
+            max_cost=1.75,
+            include_real_word_peers=True,
+        )
+        peers = [opt for opt in options if opt.is_real_word_peer]
+        return peers or None
+
+    def _commit_slot(
+        self,
+        meta: _SlotMeta,
+        slot_scores: dict[str, float],
+        lexicon: dict[str, int],
+        language: DocumentLanguage,
+    ) -> _SlotDecision | None:
+        """Decide a token's reconstruction from reranker scores, applying the guards.
+
+        Returns a committed decision, or None to defer to the default per-token path
+        (which handles conservative split / LOW_CONFIDENCE / keep-literal fallback).
+        """
+        token = meta.token
+        normalized = token.normalized
+        literal_logprob = slot_scores.get(normalized)
+
+        def combined(word: str, edit_cost: float, rank: int) -> float | None:
+            logprob = slot_scores.get(word)
+            if logprob is None or not math.isfinite(logprob):
+                return None
+            return logprob - 1.35 * edit_cost - 0.12 * math.log(max(1, rank))
+
+        literal_rank = lexicon.get(normalized, 25000)
+        literal_combined = combined(normalized, 0.0, literal_rank)
+
+        # Rank scored candidates (those the reranker actually scored) by combined score.
+        scored_candidates = [
+            (opt, combined(opt.word, opt.edit_cost, opt.rank))
+            for opt in meta.candidates
+            if slot_scores.get(opt.word) is not None
+        ]
+        scored_candidates = [(opt, score) for opt, score in scored_candidates if score is not None]
+        scored_candidates.sort(key=lambda item: item[1], reverse=True)
+
+        if meta.in_vocab:
+            return self._commit_realword(
+                meta, scored_candidates, slot_scores, literal_logprob, literal_combined, language
+            )
+        return self._commit_oov(
+            meta, scored_candidates, literal_combined, lexicon, language
+        )
+
+    def _commit_realword(
+        self,
+        meta: _SlotMeta,
+        scored_candidates: list,
+        slot_scores: dict[str, float],
+        literal_logprob: float | None,
+        literal_combined: float | None,
+        language: DocumentLanguage,
+    ) -> _SlotDecision | None:
+        """Real-word replacement guard: only replace on a decisive MLM margin."""
+        if not scored_candidates or literal_logprob is None or literal_combined is None:
+            return None
+        best, best_combined = scored_candidates[0]
+        best_logprob = slot_scores.get(best.word)
+        if best_logprob is None:
+            return None
+        if best_logprob - literal_logprob < self._realword_margin:
+            return None
+        if best_combined <= literal_combined:
+            return None
+        kind = self._pick_kind(meta.token.normalized, best.word, language)
+        if kind is None:
+            return None
+        reconstructed = self._match_case(meta.token.literal, best.word)
+        confidence = _CORRECTION_CONFIDENCE.get(kind, 0.75)
+        return _SlotDecision(
+            literal=meta.token.literal,
+            reconstructed=reconstructed,
+            span_fields=(meta.token.literal, reconstructed, confidence, kind),
+        )
+
+    def _commit_oov(
+        self,
+        meta: _SlotMeta,
+        scored_candidates: list,
+        literal_combined: float | None,
+        lexicon: dict[str, int],
+        language: DocumentLanguage,
+    ) -> _SlotDecision | None:
+        """OOV replacement guard, then conservative split / LOW_CONFIDENCE fallback."""
+        token = meta.token
+        accepted: str | None = None
+        kind: CorrectionKind | None = None
+        if scored_candidates:
+            best, best_combined = scored_candidates[0]
+            candidate_kind = self._pick_kind(token.normalized, best.word, language)
+            if candidate_kind is not None:
+                second_combined = scored_candidates[1][1] if len(scored_candidates) > 1 else None
+                beats_literal = literal_combined is None or best_combined > literal_combined
+                margin_ok = (
+                    len(scored_candidates) == 1
+                    or (
+                        second_combined is not None
+                        and best_combined - second_combined >= self._oov_margin
+                    )
+                    or best.edit_cost <= 0.95
+                )
+                if beats_literal and margin_ok:
+                    accepted = best.word
+                    kind = candidate_kind
+
+        if accepted is not None and kind is not None:
+            reconstructed = self._match_case(token.literal, accepted)
+            confidence = _CORRECTION_CONFIDENCE.get(kind, 0.75)
+            return _SlotDecision(
+                literal=token.literal,
+                reconstructed=reconstructed,
+                span_fields=(token.literal, reconstructed, confidence, kind),
+            )
+
+        # No candidate cleared the margin: conservative split, else LOW_CONFIDENCE.
+        split_words = self._maybe_split(
+            token.literal, token.normalized, token.confidence, lexicon, language
+        )
+        if split_words is not None:
+            reconstructed = self._match_split_case(token.literal, split_words)
+            return _SlotDecision(
+                literal=token.literal,
+                reconstructed=reconstructed,
+                span_fields=(
+                    token.literal,
+                    reconstructed,
+                    _CORRECTION_CONFIDENCE["PHONETIC_SPELLING"],
+                    "PHONETIC_SPELLING",
+                ),
+            )
+        low_conf = round(min(token.confidence, self._low_confidence_threshold), 4)
+        return _SlotDecision(
+            literal=token.literal,
+            reconstructed=token.literal,
+            span_fields=(token.literal, token.literal, low_conf, "LOW_CONFIDENCE"),
         )
 
     # -- internals ------------------------------------------------------------------
@@ -505,8 +869,8 @@ class DyslexiaPostProcessor:
         """
         literal = _nfc(literal)
 
-        # Pure punctuation / whitespace token: emit verbatim, no annotation.
-        if not _WORD_RE.fullmatch(literal):
+        # Punctuation and numeric tokens are emitted verbatim.
+        if not _WORD_RE.fullmatch(literal) or any(ch.isdigit() for ch in literal):
             return literal, None
 
         normalized = literal.lower()
@@ -679,38 +1043,39 @@ class DyslexiaPostProcessor:
         lexicon: dict[str, int],
         language: DocumentLanguage,
     ) -> tuple[str | None, CorrectionKind | None, float]:
-        """Search the lexicon for the cheapest safe reconstruction candidate.
+        """Find the cheapest safe reconstruction candidate for the fast (rule-only) path.
 
-        Returns (candidate_word_or_None, correctionKind_or_None, confidence). The
-        candidate is None when the token is already valid or nothing clears the margin.
+        Uses the SymSpell-backed :func:`generate_candidates` with a tight ``max_cost`` and
+        real-word peers disabled, which is far faster than the former linear scan over the
+        whole 20k lexicon while selecting the identical candidate (lowest cost, then lowest
+        frequency rank). Returns (candidate_or_None, correctionKind_or_None, confidence);
+        the candidate is None when the token is already valid or nothing clears the margin.
         """
         if in_vocab:
             # Valid word: never substitute without disambiguating context (abstain).
             return None, None, 0.0
 
-        best_word: str | None = None
-        best_cost = _MAX_CANDIDATE_COST
-        best_rank = 1 << 30
+        # Local import avoids a module-level cycle (candidate_generator imports helpers
+        # from this module); the import is cached after first use.
+        from ml_core.candidate_generator import generate_candidates  # noqa: PLC0415
 
-        for word, rank in lexicon.items():
-            if abs(len(word) - len(normalized)) > 2:
-                continue
-            cost = _candidate_cost(normalized, word)
-            if cost > best_cost:
-                continue
-            if cost < best_cost or (cost == best_cost and rank < best_rank):
-                best_cost = cost
-                best_word = word
-                best_rank = rank
-
-        if best_word is None:
+        options = generate_candidates(
+            literal,
+            language=language,
+            confidence=0.0,
+            top_k=8,
+            max_cost=_MAX_CANDIDATE_COST,
+            include_real_word_peers=False,
+        )
+        if not options:
             return None, None, 0.0
-
-        kind = self._pick_kind(normalized, best_word, language)
+        # Match the former single-best selection: the lowest (cost, rank) candidate only.
+        best = options[0]
+        kind = self._pick_kind(normalized, best.word, language)
         if kind is None:
             return None, None, 0.0
         confidence = _CORRECTION_CONFIDENCE.get(kind, 0.75)
-        return best_word, kind, confidence
+        return best.word, kind, confidence
 
     def _pick_kind(
         self, observed: str, candidate: str, language: DocumentLanguage
@@ -732,3 +1097,23 @@ class DyslexiaPostProcessor:
         if literal[:1].isupper():
             return candidate[:1].upper() + candidate[1:]
         return candidate
+
+
+# Documented public helpers shared with ml_core.candidate_generator.
+nfc = _nfc
+lexicon_for = _lexicon_for
+candidate_cost = _candidate_cost
+classify_edit = _classify_edit
+strip_diacritics = _strip_diacritics
+phonetic_bridges = _phonetic_bridges
+
+__all__ = [
+    "DyslexiaPostProcessor",
+    "PostProcessResult",
+    "candidate_cost",
+    "classify_edit",
+    "lexicon_for",
+    "nfc",
+    "phonetic_bridges",
+    "strip_diacritics",
+]

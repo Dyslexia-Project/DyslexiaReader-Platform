@@ -68,7 +68,7 @@ def _stub_preprocess(image_bytes: bytes) -> list[np.ndarray]:
 
 
 def _build_test_service(max_upload_bytes: int = 15 * 1024 * 1024) -> HandwritingService:
-    settings = Settings(MAX_UPLOAD_BYTES=max_upload_bytes)
+    settings = Settings(MAX_UPLOAD_BYTES=max_upload_bytes, ENABLE_CONTEXTUAL_RERANKER=False)
     return HandwritingService(
         settings,
         preprocess_fn=_stub_preprocess,

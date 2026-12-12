@@ -11,6 +11,7 @@ import unicodedata
 
 import pytest
 
+from ml_core.contextual_reranker import SlotCandidateRequest
 from ml_core.models.base import LinePrediction, TokenConfidence
 from ml_core.postprocessor import DyslexiaPostProcessor, PostProcessResult
 
@@ -344,4 +345,173 @@ def test_decomposed_combining_mark_tokens_normalize_without_duplication(
     assert unicodedata.is_normalized("NFC", result.raw_text)
     # Pure encoding normalization is not flagged as a spelling correction.
     assert result.word_spans == []
+    _assert_span_invariant(result)
+
+
+# --------------------------------------------------------------------------------------
+# Contextual reranker path (Issue #77 Wave 2). A deterministic stub stands in for the
+# ONNX masked LM: it reads the masked slot's neighbouring words and assigns the
+# context-appropriate candidate a decisively higher log-probability, so the acceptance
+# guards are exercised without any real model weights.
+# --------------------------------------------------------------------------------------
+
+
+class _StubReranker:
+    """Deterministic context-aware reranker for tests.
+
+    For each slot it inspects the surrounding context words and, when a known contextual
+    cue is present, boosts the intended candidate well above the literal (clearing the
+    real-word margin). Otherwise it leaves the literal on top so nothing is replaced.
+    """
+
+    def __init__(self, *, loaded: bool = True) -> None:
+        self._loaded = loaded
+
+    @property
+    def is_loaded(self) -> bool:
+        return self._loaded
+
+    def score_slots(
+        self, requests: list[SlotCandidateRequest]
+    ) -> dict[int, dict[str, float]]:
+        results: dict[int, dict[str, float]] = {}
+        for request in requests:
+            context = f"{request.left_context} {request.right_context}".lower()
+            # Map a contextual cue to the single word that should win this slot.
+            preferred: str | None = None
+            if "blond" in context or "blue eyes" in context:
+                preferred = "hair"
+            elif "creștinii" in context or "lumină" in context:
+                preferred = "biserică"
+            elif "citește" in context and "această" in context:
+                preferred = "fată"
+
+            scores: dict[str, float] = {}
+            for candidate in request.candidates:
+                if candidate == preferred:
+                    scores[candidate] = -1.0  # decisively best
+                elif candidate == request.candidates[0]:
+                    scores[candidate] = -6.0  # the literal: modest baseline
+                else:
+                    scores[candidate] = -9.0  # other candidates: clearly worse
+            results[request.slot_id] = scores
+        return results
+
+
+def _reranking_pp() -> DyslexiaPostProcessor:
+    return DyslexiaPostProcessor(reranker=_StubReranker())
+
+
+def _single_line(text: str, confidence: float = 0.9) -> LinePrediction:
+    return LinePrediction(text=text, confidence=confidence)
+
+
+def test_reranker_replaces_real_word_homophone_in_context() -> None:
+    pp = _reranking_pp()
+    result = pp.process_lines([_single_line("I have blond her, blue eyes.")], language="en-US")
+    assert result.reconstructed_text == "I have blond hair, blue eyes."
+    # Exactly one span, exactly over "hair", with the correct offsets.
+    spans = result.word_spans
+    assert len(spans) == 1
+    span = spans[0]
+    assert span.literalText == "her"
+    assert span.reconstructedText == "hair"
+    assert result.reconstructed_text[span.start : span.end] == "hair"
+    assert result.reconstructed_text[span.start : span.end] == span.reconstructedText
+    _assert_span_invariant(result)
+
+
+def test_reranker_corrects_oov_romanian_word() -> None:
+    pp = _reranking_pp()
+    result = pp.process_lines(
+        [_single_line("Creștinii merg la biserin pentru lumină.")], language="ro-RO"
+    )
+    assert "la biserică pentru" in result.reconstructed_text
+    assert "biserin" not in result.reconstructed_text
+    bridge = [s for s in result.word_spans if s.literalText == "biserin"]
+    assert len(bridge) == 1
+    assert bridge[0].reconstructedText == "biserică"
+    _assert_span_invariant(result)
+
+
+def test_reranker_restores_diacritic_in_context() -> None:
+    pp = _reranking_pp()
+    result = pp.process_lines(
+        [_single_line("Această fata citește o carte.")], language="ro-RO"
+    )
+    assert result.reconstructed_text == "Această fată citește o carte."
+    span = next(s for s in result.word_spans if s.literalText == "fata")
+    assert span.reconstructedText == "fată"
+    assert span.correctionKind == "DIACRITIC_RESTORATION"
+    _assert_span_invariant(result)
+
+
+def test_reranker_abstains_on_standalone_ambiguous_word() -> None:
+    pp = _reranking_pp()
+    # A one-word line has no surrounding context, so "fata" must never be replaced.
+    result = pp.process_lines([_single_line("fata")], language="ro-RO")
+    assert result.reconstructed_text == "fata"
+    assert all(s.reconstructedText == "fata" for s in result.word_spans)
+    _assert_span_invariant(result)
+
+
+def test_reranker_keeps_correct_homophone_in_context() -> None:
+    pp = _reranking_pp()
+    # "her" is correct here; the stub offers no contextual cue for "hair", so it stays.
+    result = pp.process_lines([_single_line("I told her about school.")], language="en-US")
+    assert result.reconstructed_text == "I told her about school."
+    _assert_span_invariant(result)
+
+
+def test_reranker_leaves_correct_sentence_unchanged() -> None:
+    pp = _reranking_pp()
+    result = pp.process_lines([_single_line("I cannot go somewhere.")], language="en-US")
+    assert result.reconstructed_text == "I cannot go somewhere."
+    _assert_span_invariant(result)
+
+
+@pytest.mark.parametrize("literal", ["Thisbe", "iPhone"])
+def test_reranker_does_not_rewrite_proper_or_camelcase(literal: str) -> None:
+    pp = _reranking_pp()
+    result = pp.process_lines([_single_line(literal, confidence=0.98)], language="en-US")
+    assert result.reconstructed_text == literal
+    _assert_span_invariant(result)
+
+
+def test_reranker_graceful_fallback_when_not_loaded() -> None:
+    # When the reranker reports is_loaded == False, the fast rule path runs instead and
+    # existing single-word behaviour (dird -> bird) is preserved unchanged.
+    pp = DyslexiaPostProcessor(reranker=_StubReranker(loaded=False))
+    result = pp.process_lines([_single_line("dird", confidence=0.5)], language="en-US")
+    assert result.reconstructed_text == "bird"
+    assert result.word_spans[0].correctionKind == "MIRROR_REVERSAL"
+    _assert_span_invariant(result)
+
+
+@pytest.mark.parametrize(
+    ("text", "language", "preferred", "expected"),
+    [
+        ("for 3 months", "en-US", "a", "for 3 months"),
+        ("We waited for A12 today.", "en-US", "a", "We waited for A12 today."),
+        ("We saw Taras today.", "en-US", "tara", "We saw Taras today."),
+        ("dird the", "en-US", "did", "bird the"),
+        ("They found the habbitat outside.", "en-US", None, "They found the habbitat outside."),
+        ("Ținem umbrela lângă ușă.", "ro-RO", "umbrele", "Ținem umbrela lângă ușă."),
+    ],
+)
+def test_reranker_keeps_protected_literals(text, language, preferred, expected) -> None:
+    class PreferenceReranker(_StubReranker):
+        def score_slots(self, requests):
+            scores = {}
+            for slot in requests:
+                slot_scores = dict.fromkeys(slot.candidates, -10.0)
+                slot_scores[slot.candidates[0]] = -5.0
+                if preferred in slot_scores:
+                    slot_scores[preferred] = -1.0
+                scores[slot.slot_id] = slot_scores
+            return scores
+
+    pp = DyslexiaPostProcessor(reranker=PreferenceReranker())
+    result = pp.process_lines([_single_line(text, confidence=0.98)], language=language)
+    assert result.reconstructed_text == expected
     _assert_span_invariant(result)

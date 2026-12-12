@@ -68,8 +68,28 @@ class HandwritingService:
         self._preprocess_fn = preprocess_fn
         self._recognizer_factories = recognizer_factories or {}
         self._recognizers: dict[RequestedModel, HandwritingRecognizer] = {}
-        self._post_processor = post_processor or DyslexiaPostProcessor(
-            low_confidence_threshold=self._settings.LOW_CONFIDENCE_THRESHOLD
+        self._post_processor = post_processor or self._build_post_processor()
+
+    def _build_post_processor(self) -> DyslexiaPostProcessor:
+        """Build the post-processor, wiring the contextual reranker when enabled.
+
+        The ONNX reranker is created lazily only when ``ENABLE_CONTEXTUAL_RERANKER`` is
+        set; its constructor merely probes for weights and reports ``is_loaded=False`` if
+        they are absent, so the post-processor safely falls back to the fast rule path.
+        """
+        reranker = None
+        if self._settings.ENABLE_CONTEXTUAL_RERANKER:
+            from ml_core.contextual_reranker import OnnxMaskedLmReranker  # noqa: PLC0415
+
+            reranker = OnnxMaskedLmReranker(
+                model_dir=self._settings.MODEL_DIR,
+                intra_op_threads=self._settings.RERANKER_INTRA_OP_THREADS,
+            )
+        return DyslexiaPostProcessor(
+            low_confidence_threshold=self._settings.LOW_CONFIDENCE_THRESHOLD,
+            reranker=reranker,
+            oov_margin=self._settings.RERANKER_OOV_MARGIN,
+            realword_margin=self._settings.RERANKER_REALWORD_MARGIN,
         )
 
     # -- recognizer / preprocess resolution ----------------------------------------
