@@ -1,0 +1,75 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: dyslexia_reader
+      POSTGRES_USER: dyslexia
+      POSTGRES_PASSWORD: dyslexia
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dyslexia -d dyslexia_reader"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  ml-weights:
+    image: dyslexia-ml-local
+    build: ./ml-service
+    user: "0:0"
+    volumes:
+      - ml-models:/app/models
+    command:
+      - sh
+      - -ec
+      - |
+        if [ ! -s /app/models/ppocrv6/inference.onnx ] || [ ! -s /app/models/ppocrv6/dict.txt ]; then
+          python -m training.download_ppocrv6 --output-dir /app/models/ppocrv6
+        fi
+        chown -R 10001:10001 /app/models
+
+  ml-service:
+    image: dyslexia-ml-local
+    environment:
+      MODEL_DIR: /app/models
+      DEFAULT_MODEL: ppocrv6
+    volumes:
+      - ml-models:/app/models:ro
+    ports:
+      - "127.0.0.1:${ML_PORT:-8000}:8000"
+    depends_on:
+      ml-weights:
+        condition: service_completed_successfully
+
+  backend:
+    build: ./backend
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/dyslexia_reader
+      SPRING_DATASOURCE_USERNAME: dyslexia
+      SPRING_DATASOURCE_PASSWORD: dyslexia
+      DEMO_MODE: ${DEMO_MODE:-true}
+      JWT_ISSUER_URI: ${JWT_ISSUER_URI:-}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-}
+      ML_SERVICE_ENABLED: "true"
+      ML_SERVICE_URL: http://ml-service:8000
+      ML_SERVICE_TIMEOUT: ${ML_SERVICE_TIMEOUT:-60s}
+      GOOGLE_CLOUD_API_KEY: ${GOOGLE_CLOUD_API_KEY:-}
+      DYSLEXIA_TTS_DEMO_MODE: ${DYSLEXIA_TTS_DEMO_MODE:-false}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ml-service:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8080}:8080"
+
+  frontend:
+    build: ./frontend
+    depends_on:
+      - backend
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-3000}:80"
+
+volumes:
+  postgres-data:
+  ml-models:

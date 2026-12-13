@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "sourceType": "HANDWRITTEN_IMAGE",
+  "extractionEngine": "mock-fallback",
+  "language": "en-US",
+  "pageCount": 1,
+  "rawText": "dird",
+  "reconstructedText": "bird",
+  "overallConfidence": 0.9,
+  "pages": [{ "pageNumber": 1, "text": "bird", "confidence": 0.9 }],
+  "wordSpans": [{
+    "start": 0,
+    "end": 4,
+    "literalText": "dird",
+    "reconstructedText": "bird",
+    "confidence": 0.9,
+    "correctionKind": "MIRROR_REVERSAL"
+  }]
+}
