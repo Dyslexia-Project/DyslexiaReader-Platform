@@ -20,6 +20,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--desktop-root", type=Path, required=True)
     parser.add_argument("--speech-response", type=Path)
+    parser.add_argument("--document-response", type=Path)
     args = parser.parse_args()
     desktop = args.desktop_root
 
@@ -34,6 +35,8 @@ def main():
     }
     if args.speech_response:
         examples["speech-synthesis"].append(args.speech_response)
+    if args.document_response:
+        examples["document-extract-v1"].append(args.document_response)
     failures = []
     for name, paths in examples.items():
         schema_paths = [

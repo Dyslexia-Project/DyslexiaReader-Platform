@@ -36,13 +36,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install dependencies and run pytest when ML service is available
+      - name: Install dependencies and run ML pytest suite
         shell: bash
         run: |
-          if [ ! -d ml-service ]; then
-            echo '::notice::ML service has not been merged; pytest was not run.'
-            exit 0
-          fi
+          test -f ml-service/pyproject.toml
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends fonts-dejavu-core
           bash scripts/test-ml.sh
@@ -97,7 +94,7 @@ jobs:
       - name: Validate serialized backend response
         run: |
           python -m pip install jsonschema==4.26.0
-          python scripts/validate_contracts.py --desktop-root .desktop-contracts --speech-response backend/build/contract-payloads/speech-synthesis.json
+          python scripts/validate_contracts.py --desktop-root .desktop-contracts --speech-response backend/build/contract-payloads/speech-synthesis.json --document-response backend/build/contract-payloads/document-extract-v1.json
 
   frontend-build:
     name: Frontend Build & Lint (Node 20)

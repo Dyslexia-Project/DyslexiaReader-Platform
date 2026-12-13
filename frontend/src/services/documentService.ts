@@ -365,8 +365,10 @@ export async function extractDocument(
   try {
     const formData = new FormData();
     formData.append('file', file);
-    formData.append('mode', mode);
-    formData.append('preferredEngine', handwritingModel);
+    formData.append('model', mode === 'PRINTED_DOCUMENT'
+      ? 'ppocrv6'
+      : handwritingModel === 'trocr-onnx' ? 'trocr' : 'crnn');
+    formData.append('imageType', mode === 'PRINTED_DOCUMENT' ? 'PRINTED_IMAGE' : 'HANDWRITTEN_IMAGE');
     formData.append('language', language);
 
     const headers: Record<string, string> = {};
