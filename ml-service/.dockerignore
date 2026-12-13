@@ -1,0 +1,38 @@
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Tests and local dev artifacts
+tests/
+.env
+.env.*
+*.log
+
+# VCS / editor / OS
+.git/
+.gitignore
+.github/
+.vscode/
+.idea/
+.DS_Store
+
+# Docs and packaging outputs
+docs/
+dist/
+build/
+*.md
+
+# Model weights are mounted/downloaded at runtime, not baked into the image
+models/
+*.onnx
+*.pt
+*.bin

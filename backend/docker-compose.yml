@@ -23,6 +23,8 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      # This compose file is for local demo use; real deployments must configure JWT_ISSUER_URI.
+      DEMO_MODE: "true"
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/dyslexia_reader
       SPRING_DATASOURCE_USERNAME: dyslexia
       SPRING_DATASOURCE_PASSWORD: dyslexia

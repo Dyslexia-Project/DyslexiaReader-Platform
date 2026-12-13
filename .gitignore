@@ -7,6 +7,13 @@
 # IDE directories
 .idea/
 .vscode/
+*.iml
+**/target/
+**/build/
+
+# Local duplicate/experimental projects, not part of this platform repository
+/dyslexiaapp/
+/java_accessible/
 
 # Local environment secrets
 .env

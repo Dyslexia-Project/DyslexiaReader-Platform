@@ -54,6 +54,25 @@ jobs:
     name: Spring Boot Tests (Gradle)
     runs-on: ubuntu-latest
     needs: schema-check
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: dyslexia_reader
+          POSTGRES_USER: dyslexia
+          POSTGRES_PASSWORD: dyslexia
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dyslexia -d dyslexia_reader"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DEMO_MODE: "true"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/dyslexia_reader
+      SPRING_DATASOURCE_USERNAME: dyslexia
+      SPRING_DATASOURCE_PASSWORD: dyslexia
 
     steps:
       - name: Checkout repository
