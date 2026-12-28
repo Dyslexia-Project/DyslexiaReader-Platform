@@ -13,9 +13,18 @@ import java.util.UUID;
 public class DeviceService {
     private final DeviceRepository devices;
     private final AuthenticatedUserService users;
-    public DeviceService(DeviceRepository devices, AuthenticatedUserService users) {
+    private final RevokedDeviceRepository revokedDevices;
+    private final RefreshTokenRepository refreshTokens;
+
+    public DeviceService(
+            DeviceRepository devices,
+            AuthenticatedUserService users,
+            RevokedDeviceRepository revokedDevices,
+            RefreshTokenRepository refreshTokens) {
         this.devices = devices;
         this.users = users;
+        this.revokedDevices = revokedDevices;
+        this.refreshTokens = refreshTokens;
     }
 
     @Transactional
@@ -44,6 +53,11 @@ public class DeviceService {
         UserAccount user = users.getOrCreate(subject);
         if (!devices.existsByIdAndUserId(deviceId, user.getId()))
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Device not found");
+        Instant now = Instant.now();
+        if (!revokedDevices.existsById(deviceId)) {
+            revokedDevices.save(new RevokedDevice(deviceId, user.getId(), now));
+        }
+        refreshTokens.revokeByDeviceId(deviceId, now);
         devices.deleteByIdAndUserId(deviceId, user.getId());
     }
 }

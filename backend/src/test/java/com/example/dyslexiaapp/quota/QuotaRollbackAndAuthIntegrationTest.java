@@ -38,6 +38,7 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -293,6 +294,57 @@ class QuotaRollbackAndAuthIntegrationTest {
                 .andReturn().getResponse().getContentAsString();
         assertThat((Integer) JsonPath.read(bobUsage, "$.ttsCharsUsed")).isEqualTo("Bob private text.".length());
         assertThat((Integer) JsonPath.read(bobUsage, "$.ocrPagesUsed")).isZero();
+
+        // 7. Short-lived 15m JWTs, refresh token rotation, reuse detection & instant device revocation
+        assertThat((Integer) JsonPath.read(tokenRes, "$.expiresIn")).isEqualTo(900);
+        String initialRefresh = JsonPath.read(tokenRes, "$.refreshToken");
+        String aliceDeviceId = JsonPath.read(tokenRes, "$.deviceId");
+        assertThat(initialRefresh).startsWith("rt_");
+
+        // Rotate via /api/v1/oauth/token (grantType=refresh_token)
+        String rotatedRes = mvc.perform(post("/api/v1/oauth/token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"grantType\":\"refresh_token\",\"refreshToken\":\"" + initialRefresh + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.expiresIn").value(900))
+                .andExpect(jsonPath("$.accessToken").isNotEmpty())
+                .andExpect(jsonPath("$.refreshToken").isNotEmpty())
+                .andReturn().getResponse().getContentAsString();
+        String rotatedJwt = JsonPath.read(rotatedRes, "$.accessToken");
+        String rotatedRefresh = JsonPath.read(rotatedRes, "$.refreshToken");
+        assertThat(rotatedRefresh).isNotEqualTo(initialRefresh);
+
+        // Replaying the already-consumed initial refresh token triggers reuse detection & revokes the family + device
+        mvc.perform(post("/api/v1/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"refreshToken\":\"" + initialRefresh + "\"}"))
+                .andExpect(status().isUnauthorized());
+
+        // Both the rotated refresh token AND the still-unexpired 15m rotated access JWT must now be rejected
+        mvc.perform(post("/api/v1/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"refreshToken\":\"" + rotatedRefresh + "\"}"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/devices").header(HttpHeaders.AUTHORIZATION, "Bearer " + rotatedJwt))
+                .andExpect(status().isUnauthorized());
+
+        // Direct device disconnect immediately invalidates a freshly issued device JWT
+        String bobDevAuth = mvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"bob@example.com\",\"password\":\"AnotherPass123!\","
+                                + "\"deviceName\":\"Bob Laptop\",\"platform\":\"Linux\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deviceId").isNotEmpty())
+                .andReturn().getResponse().getContentAsString();
+        String bobLaptopJwt = JsonPath.read(bobDevAuth, "$.accessToken");
+        String bobLaptopId = JsonPath.read(bobDevAuth, "$.deviceId");
+        assertThat(aliceDeviceId).isNotBlank();
+
+        mvc.perform(delete("/api/v1/devices/" + bobLaptopId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokenB))
+                .andExpect(status().isNoContent());
+        mvc.perform(get("/api/v1/usage/summary").header(HttpHeaders.AUTHORIZATION, "Bearer " + bobLaptopJwt))
+                .andExpect(status().isUnauthorized());
     }
 
     private static byte[] createTinyPng() throws IOException {

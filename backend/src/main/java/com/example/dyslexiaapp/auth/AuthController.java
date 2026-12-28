@@ -4,6 +4,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
+import org.springframework.lang.Nullable;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -20,7 +21,7 @@ import java.util.regex.Pattern;
 
 @RestController
 @RequestMapping("/api/v1/auth")
-@Tag(name = "Authentication", description = "Local account registration and sign-in issuing signed JWTs")
+@Tag(name = "Authentication", description = "Local account registration, sign-in, and rotating refresh tokens")
 public class AuthController {
     private static final Pattern EMAIL_PATTERN = Pattern.compile("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$");
     private static final int MIN_PASSWORD_LEN = 8;
@@ -28,33 +29,56 @@ public class AuthController {
 
     private final UserAccountRepository users;
     private final LocalJwtService jwtService;
+    private final RefreshTokenService refreshTokens;
+    private final DeviceService deviceService;
     private final AuthRateLimiter rateLimiter;
     private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder(12);
 
     public AuthController(
             UserAccountRepository users,
             LocalJwtService jwtService,
+            RefreshTokenService refreshTokens,
+            DeviceService deviceService,
             AuthRateLimiter rateLimiter) {
         this.users = users;
         this.jwtService = jwtService;
+        this.refreshTokens = refreshTokens;
+        this.deviceService = deviceService;
         this.rateLimiter = rateLimiter;
     }
 
-    public record RegisterRequest(String name, String email, String password) { }
-    public record LoginRequest(String email, String password) { }
+    public record RegisterRequest(
+            String name,
+            String email,
+            String password,
+            @Nullable String deviceName,
+            @Nullable String platform) { }
+
+    public record LoginRequest(
+            String email,
+            String password,
+            @Nullable String deviceName,
+            @Nullable String platform) { }
+
+    public record RefreshRequest(String refreshToken) { }
+
     public record UserSummary(String id, String email, String name, String tier) { }
+
     public record AuthResponse(
             String id,
             String accessToken,
             String token,
             String tokenType,
             long expiresIn,
+            String refreshToken,
+            long refreshExpiresIn,
+            @Nullable String deviceId,
             UserSummary user) { }
 
     @PostMapping("/register")
     @ResponseStatus(HttpStatus.CREATED)
     @Transactional
-    @Operation(summary = "Register a new account and return a signed Bearer JWT")
+    @Operation(summary = "Register a new account and return a short-lived 15m Bearer JWT + rotating refresh token")
     public AuthResponse register(@RequestBody RegisterRequest request, HttpServletRequest httpRequest) {
         rateLimiter.checkOrThrow("auth-register", resolveClientIp(httpRequest), 20);
         if (request == null || request.email() == null || request.password() == null) {
@@ -95,11 +119,13 @@ public class AuthController {
                 Instant.now()
         ));
 
-        return toAuthResponse(saved);
+        UUID deviceId = registerOptionalDevice(saved, request.deviceName(), request.platform());
+        return issueSessionResponse(saved, deviceId);
     }
 
     @PostMapping("/login")
-    @Operation(summary = "Sign in with email and password to receive a signed Bearer JWT")
+    @Transactional
+    @Operation(summary = "Sign in with email and password to receive a 15m Bearer JWT + rotating refresh token")
     public AuthResponse login(@RequestBody LoginRequest request, HttpServletRequest httpRequest) {
         rateLimiter.checkOrThrow("auth-login", resolveClientIp(httpRequest), 20);
         if (request == null || request.email() == null || request.password() == null
@@ -114,11 +140,57 @@ public class AuthController {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid email or password");
         }
 
-        return toAuthResponse(user);
+        UUID deviceId = registerOptionalDevice(user, request.deviceName(), request.platform());
+        return issueSessionResponse(user, deviceId);
     }
 
-    private AuthResponse toAuthResponse(UserAccount user) {
-        String jwt = jwtService.issueAccessToken(user);
+    @PostMapping("/refresh")
+    @Operation(summary = "Rotate a refresh token and issue a fresh 15m Bearer JWT")
+    public AuthResponse refresh(@RequestBody RefreshRequest request, HttpServletRequest httpRequest) {
+        rateLimiter.checkOrThrow("auth-refresh", resolveClientIp(httpRequest), 30);
+        if (request == null || request.refreshToken() == null || request.refreshToken().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "refreshToken is required");
+        }
+        RefreshTokenService.RotatedSession rotated = refreshTokens.rotate(request.refreshToken());
+        return toAuthResponse(rotated.user(), rotated.accessToken(), rotated.refreshToken(), rotated.deviceId());
+    }
+
+    @PostMapping("/logout")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @Operation(summary = "Revoke the active refresh token family on sign-out")
+    public void logout(@RequestBody(required = false) RefreshRequest request) {
+        if (request != null && request.refreshToken() != null) {
+            refreshTokens.revokeByRawToken(request.refreshToken());
+        }
+    }
+
+    private @Nullable UUID registerOptionalDevice(
+            UserAccount user, @Nullable String deviceName, @Nullable String platform) {
+        if (deviceName == null || deviceName.isBlank()) {
+            return null;
+        }
+        String safeName = deviceName.trim();
+        if (safeName.length() > 100) {
+            safeName = safeName.substring(0, 100);
+        }
+        String safePlatform = (platform == null || platform.isBlank()) ? "Web Browser" : platform.trim();
+        if (safePlatform.length() > 40) {
+            safePlatform = safePlatform.substring(0, 40);
+        }
+        return deviceService.register(
+                user.getSubject(),
+                new DeviceResponses.RegisterDeviceRequest(safeName, safePlatform)
+        ).id();
+    }
+
+    private AuthResponse issueSessionResponse(UserAccount user, @Nullable UUID deviceId) {
+        String jwt = jwtService.issueAccessToken(user, deviceId);
+        RefreshTokenService.IssuedRefresh refresh = refreshTokens.issueInitial(user.getId(), deviceId);
+        return toAuthResponse(user, jwt, refresh.rawToken(), deviceId);
+    }
+
+    private AuthResponse toAuthResponse(
+            UserAccount user, String jwt, String refreshToken, @Nullable UUID deviceId) {
         String name = user.getDisplayName() != null ? user.getDisplayName() : user.getSubject();
         UserSummary summary = new UserSummary(user.getId().toString(), user.getEmail(), name, user.getTier());
         return new AuthResponse(
@@ -127,6 +199,9 @@ public class AuthController {
                 jwt,
                 "Bearer",
                 LocalJwtService.ACCESS_TOKEN_TTL_SECONDS,
+                refreshToken,
+                RefreshTokenService.REFRESH_TOKEN_TTL_SECONDS,
+                deviceId != null ? deviceId.toString() : null,
                 summary
         );
     }

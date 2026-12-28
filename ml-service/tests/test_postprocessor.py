@@ -515,3 +515,24 @@ def test_reranker_keeps_protected_literals(text, language, preferred, expected) 
     result = pp.process_lines([_single_line(text, confidence=0.98)], language=language)
     assert result.reconstructed_text == expected
     _assert_span_invariant(result)
+
+
+@pytest.mark.parametrize(
+    ("literal", "expected"),
+    [
+        ("invatamant", "învățământ"),
+        ("stiinta", "știință"),
+        ("constiinta", "conștiință"),
+        ("ecuatie", "ecuație"),
+        ("intelegere", "înțelegere"),
+        ("şcoală", "școală"),
+    ],
+)
+def test_romanian_oov_multi_diacritic_and_cedilla_restoration(literal: str, expected: str) -> None:
+    pp = DyslexiaPostProcessor()
+    result = pp.process_lines([_single_line(literal, confidence=0.65)], language="ro-RO")
+    assert result.reconstructed_text == expected
+    assert len(result.word_spans) == 1
+    assert result.word_spans[0].correctionKind == "DIACRITIC_RESTORATION"
+    assert result.word_spans[0].literalText == literal
+    _assert_span_invariant(result)

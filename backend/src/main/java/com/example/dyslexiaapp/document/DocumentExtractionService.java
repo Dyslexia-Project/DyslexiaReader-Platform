@@ -6,7 +6,6 @@ import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.rendering.ImageType;
 import org.apache.pdfbox.rendering.PDFRenderer;
-import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.poi.xwpf.usermodel.IBodyElement;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.apache.poi.xwpf.usermodel.XWPFParagraph;
@@ -112,14 +111,13 @@ public class DocumentExtractionService {
                 throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE,
                         "PDF exceeds the configured limit of " + maxPages + " pages");
             PDFRenderer renderer = new PDFRenderer(pdf);
+            List<Boolean> digitalPageFlags = new ArrayList<>(pdf.getNumberOfPages());
             for (int i = 0; i < pdf.getNumberOfPages(); i++) {
-                PDFTextStripper stripper = new PDFTextStripper();
-                stripper.setStartPage(i + 1);
-                stripper.setEndPage(i + 1);
-                String text = normalize(stripper.getText(pdf));
+                String text = PdfLayoutCleaner.extractPageText(pdf, i);
                 String rawText = text;
                 double confidence = 1.0;
-                if (text.isBlank()) {
+                boolean isDigital = !text.isBlank();
+                if (!isDigital) {
                     scannedPdf = true;
                     scannedOcrPages++;
                     if (scannedOcrPages > MAX_SCANNED_OCR_PAGES_PER_REQUEST) {
@@ -165,9 +163,22 @@ public class DocumentExtractionService {
                         rawText = "";
                     }
                 }
+                digitalPageFlags.add(isDigital);
                 pages.add(new DocumentExtractionResponse.ExtractedPage(i + 1, text, confidence));
                 rawPages.add(rawText);
                 reconstructedPages.add(text);
+            }
+            if (!scannedPdf && !reconstructedPages.isEmpty()) {
+                List<String> cleanedDigital = PdfLayoutCleaner.cleanMultiPageText(reconstructedPages);
+                for (int i = 0; i < cleanedDigital.size(); i++) {
+                    if (digitalPageFlags.get(i)) {
+                        String cleanText = cleanedDigital.get(i);
+                        rawPages.set(i, cleanText);
+                        reconstructedPages.set(i, cleanText);
+                        pages.set(i, new DocumentExtractionResponse.ExtractedPage(
+                                i + 1, cleanText, pages.get(i).confidence()));
+                    }
+                }
             }
         } catch (IOException | RuntimeException ex) {
             if (quotaService != null) {

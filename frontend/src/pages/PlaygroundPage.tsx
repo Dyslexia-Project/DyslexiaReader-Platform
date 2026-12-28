@@ -10,7 +10,16 @@ import {
   toCanonicalProfile,
 } from '../types/profile';
 import { exportProfileJson } from '../utils/exportProfile';
-import { applySyllableSplit } from '../utils/textTransform';
+import { applySyllableSplit, splitWordSyllables } from '../utils/textTransform';
+import {
+  clearStudyMetricsStorage,
+  createInitialStudyMetrics,
+  exportStudyCsv,
+  exportStudyJson,
+  loadStudyMetrics,
+  persistStudyMetrics,
+  type UsabilityStudyMetrics,
+} from '../utils/usabilityTelemetry';
 
 interface SpeechMark {
   time: number;
@@ -101,6 +110,12 @@ export function PlaygroundPage() {
   // Audio & Karaoke TTS State
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [activeWordIndex, setActiveWordIndex] = useState<number | null>(null);
+  const [selectedWord, setSelectedWord] = useState<string | null>(null);
+  const [studyMetrics, setStudyMetrics] = useState<UsabilityStudyMetrics>(() =>
+    loadStudyMetrics(DEFAULT_PROFILE, false),
+  );
+  const lastSpokenTextRef = useRef<string>('');
+  const playbackStartedAtMsRef = useRef<number | null>(null);
   const [statusMessage, setStatusMessage] = useState<string>(() =>
     initialImportedText
       ? navState?.fileName
@@ -119,7 +134,73 @@ export function PlaygroundPage() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const markTimersRef = useRef<number[]>([]);
 
+  const updateStudyMetrics = (
+    updater: (prev: UsabilityStudyMetrics) => UsabilityStudyMetrics,
+  ) => {
+    setStudyMetrics((prev) => {
+      const next = updater({
+        ...prev,
+        activeProfileSnapshot: { ...profile, syllableSplit },
+      });
+      persistStudyMetrics(next);
+      return next;
+    });
+  };
+
+  const recordTtsPlaybackFinished = () => {
+    const startedAt = playbackStartedAtMsRef.current;
+    playbackStartedAtMsRef.current = null;
+    if (startedAt === null) return;
+    const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+    updateStudyMetrics((prev) => {
+      if (!prev.optIn) return prev;
+      const totalSec = prev.activeReadingSeconds + elapsedSec;
+      const wpm = totalSec > 0 ? Math.round((prev.wordsPlayedTts / totalSec) * 60) : 0;
+      return {
+        ...prev,
+        activeReadingSeconds: totalSec,
+        estimatedEffectiveWpm: wpm,
+      };
+    });
+  };
+
+  const handleToggleSyllableSplit = (nextValue: boolean) => {
+    setSyllableSplit(nextValue);
+    updateStudyMetrics((prev) =>
+      prev.optIn
+        ? {
+            ...prev,
+            syllableSplitToggles: prev.syllableSplitToggles + 1,
+            activeProfileSnapshot: { ...profile, syllableSplit: nextValue },
+          }
+        : prev,
+    );
+  };
+
+  const handleInspectWord = (rawWord: string) => {
+    const cleaned = rawWord.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+    if (!cleaned) return;
+    setSelectedWord(cleaned);
+    updateStudyMetrics((prev) =>
+      prev.optIn
+        ? { ...prev, wordInspectionsCount: prev.wordInspectionsCount + 1 }
+        : prev,
+    );
+  };
+
+  const handleSpeakSelectedWord = (word: string) => {
+    if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
+      setStatusMessage('Browser speech synthesis is unavailable for single-word pronunciation.');
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(word);
+    utterance.rate = 0.85;
+    window.speechSynthesis.speak(utterance);
+  };
+
   const clearPlayback = () => {
+    recordTtsPlaybackFinished();
     if ('speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
@@ -240,6 +321,19 @@ export function PlaygroundPage() {
     setIsPlaying(true);
 
     const { words } = segmentText(sampleText);
+    const isReplay = lastSpokenTextRef.current === sampleText.trim();
+    lastSpokenTextRef.current = sampleText.trim();
+    playbackStartedAtMsRef.current = Date.now();
+    updateStudyMetrics((prev) =>
+      prev.optIn
+        ? {
+            ...prev,
+            ttsPlayCount: prev.ttsPlayCount + 1,
+            ttsReplayCount: prev.ttsReplayCount + (isReplay ? 1 : 0),
+            wordsPlayedTts: prev.wordsPlayedTts + words.length,
+          }
+        : prev,
+    );
 
     try {
       const response = await fetch('/api/v1/speech/synthesize', {
@@ -503,11 +597,22 @@ export function PlaygroundPage() {
       return (
         <span
           key={`w-${segment.wordIndex}-${segment.start}`}
+          role="button"
+          tabIndex={0}
+          onClick={() => handleInspectWord(segment.text)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              handleInspectWord(segment.text);
+            }
+          }}
+          title="Click to view syllable breakdown"
           style={{
             backgroundColor: isHighlighted ? themePalette.sentenceHighlight : 'transparent',
             outline: isHighlighted ? `2px solid ${themePalette.wordHighlightBorder}` : 'none',
             padding: isHighlighted ? '1px 3px' : 0,
             borderRadius: '4px',
+            cursor: 'pointer',
             transition: 'background-color 0.1s ease',
           }}
         >
@@ -729,7 +834,7 @@ export function PlaygroundPage() {
         <ProfileEditor
           profile={profile}
           syllableSplit={syllableSplit}
-          onSyllableSplitChange={setSyllableSplit}
+          onSyllableSplitChange={handleToggleSyllableSplit}
           onChange={setProfile}
         />
 
@@ -830,6 +935,202 @@ export function PlaygroundPage() {
               </div>
               {renderInteractiveText()}
             </div>
+          </div>
+
+          {selectedWord && (
+            <div
+              role="region"
+              aria-label="Word syllable breakdown"
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '10px',
+                padding: '12px 16px',
+                borderRadius: '8px',
+                border: '1px solid #CBD5E1',
+                backgroundColor: '#F8FAFC',
+                color: '#0F172A',
+              }}
+            >
+              <div>
+                <span style={{ fontSize: '12px', fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>
+                  Syllable Breakdown:{' '}
+                </span>
+                <strong style={{ fontSize: '18px', letterSpacing: '0.04em', color: '#1E3A8A' }}>
+                  {splitWordSyllables(selectedWord).join(' · ')}
+                </strong>
+                <span style={{ marginLeft: '10px', fontSize: '13px', color: '#475569' }}>
+                  ({splitWordSyllables(selectedWord).length} syllable
+                  {splitWordSyllables(selectedWord).length === 1 ? '' : 's'}, {Array.from(selectedWord).length} chars)
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button
+                  type="button"
+                  onClick={() => handleSpeakSelectedWord(selectedWord)}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: '6px',
+                    border: 'none',
+                    backgroundColor: '#7E22CE',
+                    color: '#FFFFFF',
+                    fontWeight: 600,
+                    fontSize: '13px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Speak Word
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedWord(null)}
+                  style={{
+                    padding: '6px 10px',
+                    borderRadius: '6px',
+                    border: '1px solid #CBD5E1',
+                    backgroundColor: '#FFFFFF',
+                    color: '#334155',
+                    fontWeight: 600,
+                    fontSize: '13px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Opt-In Local Usability Study Mode (Zero PII, Zero Network Calls) */}
+          <div
+            style={{
+              padding: '14px 16px',
+              borderRadius: '8px',
+              border: '1px solid #CBD5E1',
+              backgroundColor: '#FFFFFF',
+              color: '#0F172A',
+              fontSize: '13px',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '10px',
+              }}
+            >
+              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontWeight: 700 }}>
+                <input
+                  type="checkbox"
+                  checked={studyMetrics.optIn}
+                  onChange={(e) => {
+                    const enabled = e.target.checked;
+                    const next = enabled
+                      ? createInitialStudyMetrics(profile, syllableSplit, true)
+                      : createInitialStudyMetrics(profile, syllableSplit, false);
+                    setStudyMetrics(next);
+                    persistStudyMetrics(next);
+                    setStatusMessage(
+                      enabled
+                        ? 'Opt-in anonymous usability study mode enabled (stored locally only; zero PII or text saved).'
+                        : 'Usability study mode disabled and local counters cleared.',
+                    );
+                  }}
+                />
+                <span>Usability Study Mode (Opt-In, Local Only — Zero PII)</span>
+              </label>
+
+              {studyMetrics.optIn && (
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const snapshot: UsabilityStudyMetrics = {
+                        ...studyMetrics,
+                        activeProfileSnapshot: { ...profile, syllableSplit },
+                      };
+                      exportStudyJson(snapshot);
+                      setStatusMessage('Exported anonymous usability study metrics JSON.');
+                    }}
+                    style={{
+                      padding: '5px 10px',
+                      borderRadius: '6px',
+                      border: '1px solid #155EEF',
+                      backgroundColor: '#EFF6FF',
+                      color: '#1E3A8A',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Export Study JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const snapshot: UsabilityStudyMetrics = {
+                        ...studyMetrics,
+                        activeProfileSnapshot: { ...profile, syllableSplit },
+                      };
+                      exportStudyCsv(snapshot);
+                      setStatusMessage('Exported anonymous usability study metrics CSV.');
+                    }}
+                    style={{
+                      padding: '5px 10px',
+                      borderRadius: '6px',
+                      border: '1px solid #0E9F6E',
+                      backgroundColor: '#ECFDF5',
+                      color: '#065F46',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Export Study CSV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearStudyMetricsStorage();
+                      const fresh = createInitialStudyMetrics(profile, syllableSplit, true);
+                      setStudyMetrics(fresh);
+                      persistStudyMetrics(fresh);
+                    }}
+                    style={{
+                      padding: '5px 10px',
+                      borderRadius: '6px',
+                      border: '1px solid #CBD5E1',
+                      backgroundColor: '#F8FAFC',
+                      color: '#334155',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Reset
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {studyMetrics.optIn && (
+              <div
+                style={{
+                  display: 'flex',
+                  gap: '16px',
+                  flexWrap: 'wrap',
+                  marginTop: '10px',
+                  color: '#334155',
+                }}
+              >
+                <span>TTS Plays: <strong>{studyMetrics.ttsPlayCount}</strong></span>
+                <span>Replays: <strong>{studyMetrics.ttsReplayCount}</strong></span>
+                <span>Word Inspections: <strong>{studyMetrics.wordInspectionsCount}</strong></span>
+                <span>Syllable Toggles: <strong>{studyMetrics.syllableSplitToggles}</strong></span>
+                <span>Est. WPM: <strong>{studyMetrics.estimatedEffectiveWpm}</strong></span>
+              </div>
+            )}
           </div>
         </div>
       </div>

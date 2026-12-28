@@ -15,6 +15,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class AuthAndQuotaUnitTest {
 
@@ -46,6 +47,31 @@ class AuthAndQuotaUnitTest {
         assertThat(decoded.getSubject()).isEqualTo("local:user-123");
         assertThat(decoded.getAudience()).contains(LocalJwtService.LOCAL_AUDIENCE);
         assertThat(decoded.getClaimAsString("email")).isEqualTo("student@example.com");
+        assertThat(LocalJwtService.ACCESS_TOKEN_TTL_SECONDS).isEqualTo(900L);
+    }
+
+    @Test
+    void localJwtServiceRejectsTokenWhenBoundDeviceIsRevoked() {
+        RevokedDeviceRepository revokedRepo = mock(RevokedDeviceRepository.class);
+        UUID deviceId = UUID.randomUUID();
+        when(revokedRepo.existsById(deviceId)).thenReturn(false, true);
+
+        LocalJwtService jwtService = new LocalJwtService("", "", true, revokedRepo);
+        UserAccount user = new UserAccount(
+                UUID.randomUUID(),
+                "local:user-456",
+                "revoked@example.com",
+                "Student",
+                "hash",
+                Instant.now()
+        );
+        String token = jwtService.issueAccessToken(user, deviceId);
+
+        Jwt valid = jwtService.jwtDecoder().decode(token);
+        assertThat(valid.getClaimAsString("did")).isEqualTo(deviceId.toString());
+
+        assertThatThrownBy(() -> jwtService.jwtDecoder().decode(token))
+                .hasMessageContaining("revoked");
     }
 
     @Test

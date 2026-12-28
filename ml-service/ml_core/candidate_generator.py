@@ -327,6 +327,15 @@ def generate_candidates(
             rule_cost = min(candidate_cost(normalized, variant), _DYSLEXIC_RULE_COST)
             _consider(variant, is_peer=False, override_cost=rule_cost)
 
+    # 2b. Romanian OOV multi-diacritic restoration (e.g. invatamant -> învățământ,
+    #     stiinta -> știință, constiinta -> conștiință, ecuatie -> ecuație, or legacy
+    #     cedilla ş/ţ -> comma-below ș/ț). In-vocab words (like 'fata' or 'ca') are
+    #     excluded here so TX-10 abstention holds unless disambiguated by context.
+    if language in ("ro-RO", "bilingual-en-ro") and normalized not in lexicon:
+        for match in _diacritic_index(language).get(strip_diacritics(normalized), ()):
+            diacritic_cost = min(candidate_cost(normalized, match), 0.85)
+            _consider(match, is_peer=False, override_cost=diacritic_cost)
+
     # 3. Real-word confusable peers (valid words, flagged for the reranker).
     if include_real_word_peers:
         for peer, is_curated_set in _real_word_peers(normalized, language):
