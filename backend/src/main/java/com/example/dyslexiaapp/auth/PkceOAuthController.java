@@ -5,6 +5,7 @@ import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
+import org.springframework.lang.Nullable;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -26,7 +27,7 @@ import java.util.regex.Pattern;
 
 @RestController
 @RequestMapping("/api/v1/oauth")
-@Tag(name = "OAuth 2.0 PKCE", description = "Desktop loopback OAuth 2.0 Authorization Code + S256 PKCE exchange")
+@Tag(name = "OAuth 2.0 PKCE", description = "Desktop loopback OAuth 2.0 Authorization Code + S256 PKCE and refresh token exchange")
 public class PkceOAuthController {
     private static final long CODE_TTL_SECONDS = 120L;
     private static final Pattern PKCE_TOKEN_PATTERN = Pattern.compile("^[A-Za-z0-9._~-]{43,128}$");
@@ -36,6 +37,7 @@ public class PkceOAuthController {
     private final UserAccountRepository users;
     private final DeviceService deviceService;
     private final LocalJwtService jwtService;
+    private final RefreshTokenService refreshTokens;
     private final AuthRateLimiter rateLimiter;
     private final SecureRandom secureRandom = new SecureRandom();
 
@@ -45,12 +47,14 @@ public class PkceOAuthController {
             UserAccountRepository users,
             DeviceService deviceService,
             LocalJwtService jwtService,
+            RefreshTokenService refreshTokens,
             AuthRateLimiter rateLimiter) {
         this.codes = codes;
         this.authenticatedUsers = authenticatedUsers;
         this.users = users;
         this.deviceService = deviceService;
         this.jwtService = jwtService;
+        this.refreshTokens = refreshTokens;
         this.rateLimiter = rateLimiter;
     }
 
@@ -71,14 +75,18 @@ public class PkceOAuthController {
             String clientId,
             String redirectUri,
             String deviceName,
-            String platform) { }
+            String platform,
+            @Nullable String grantType,
+            @Nullable String refreshToken) { }
 
     public record TokenResponse(
             String accessToken,
             String tokenType,
             long expiresIn,
+            String refreshToken,
+            long refreshExpiresIn,
             AuthController.UserSummary user,
-            String deviceId) { }
+            @Nullable String deviceId) { }
 
     @PostMapping("/authorize")
     @Transactional
@@ -127,12 +135,34 @@ public class PkceOAuthController {
 
     @PostMapping("/token")
     @Transactional
-    @Operation(summary = "Exchange a single-use PKCE authorization code + S256 verifier for a Bearer JWT")
+    @Operation(summary = "Exchange a single-use PKCE authorization code or rotating refresh token for a 15m Bearer JWT")
     public TokenResponse exchangeToken(
             @RequestBody TokenRequest request,
             HttpServletRequest httpRequest) {
         rateLimiter.checkOrThrow("oauth-token", AuthController.resolveClientIp(httpRequest), 30);
-        if (request == null || request.code() == null || request.code().isBlank()
+        if (request == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid PKCE token request");
+        }
+
+        boolean isRefreshGrant = "refresh_token".equals(request.grantType())
+                || ((request.code() == null || request.code().isBlank())
+                    && request.refreshToken() != null && !request.refreshToken().isBlank());
+        if (isRefreshGrant) {
+            RefreshTokenService.RotatedSession rotated = refreshTokens.rotate(request.refreshToken());
+            UserAccount user = rotated.user();
+            String name = user.getDisplayName() != null ? user.getDisplayName() : user.getSubject();
+            return new TokenResponse(
+                    rotated.accessToken(),
+                    "Bearer",
+                    LocalJwtService.ACCESS_TOKEN_TTL_SECONDS,
+                    rotated.refreshToken(),
+                    RefreshTokenService.REFRESH_TOKEN_TTL_SECONDS,
+                    new AuthController.UserSummary(user.getId().toString(), user.getEmail(), name, user.getTier()),
+                    rotated.deviceId() != null ? rotated.deviceId().toString() : null
+            );
+        }
+
+        if (request.code() == null || request.code().isBlank()
                 || request.codeVerifier() == null || !PKCE_TOKEN_PATTERN.matcher(request.codeVerifier()).matches()
                 || request.clientId() == null || request.clientId().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid PKCE token request");
@@ -182,12 +212,15 @@ public class PkceOAuthController {
                 new DeviceResponses.RegisterDeviceRequest(deviceName, platform)
         );
 
-        String jwt = jwtService.issueAccessToken(user);
+        String jwt = jwtService.issueAccessToken(user, device.id());
+        RefreshTokenService.IssuedRefresh refresh = refreshTokens.issueInitial(user.getId(), device.id());
         String name = user.getDisplayName() != null ? user.getDisplayName() : user.getSubject();
         return new TokenResponse(
                 jwt,
                 "Bearer",
                 LocalJwtService.ACCESS_TOKEN_TTL_SECONDS,
+                refresh.rawToken(),
+                RefreshTokenService.REFRESH_TOKEN_TTL_SECONDS,
                 new AuthController.UserSummary(user.getId().toString(), user.getEmail(), name, user.getTier()),
                 device.id().toString()
         );

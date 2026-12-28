@@ -30,7 +30,12 @@ export function LoginPage() {
       const res = await fetch('/api/v1/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim(), password }),
+        body: JSON.stringify({
+          email: email.trim(),
+          password,
+          deviceName: 'Web Browser — Platform Studio',
+          platform: 'Web Browser',
+        }),
       });
 
       if (res.status === 401 || res.status === 403) {
@@ -53,6 +58,8 @@ export function LoginPage() {
       const data = (await res.json()) as {
         accessToken?: string;
         token?: string;
+        refreshToken?: string;
+        deviceId?: string | null;
         user?: { id?: string; email?: string; name?: string };
       };
 
@@ -62,11 +69,18 @@ export function LoginPage() {
         return;
       }
 
-      login(jwt, {
-        id: data.user?.id ?? 'user-1',
-        email: data.user?.email ?? email.trim(),
-        name: data.user?.name ?? email.trim().split('@')[0],
-      });
+      login(
+        jwt,
+        {
+          id: data.user?.id ?? 'user-1',
+          email: data.user?.email ?? email.trim(),
+          name: data.user?.name ?? email.trim().split('@')[0],
+        },
+        {
+          refreshToken: data.refreshToken ?? null,
+          deviceId: data.deviceId ?? null,
+        },
+      );
       navigate(redirectTo, { replace: true });
     } catch {
       setError(

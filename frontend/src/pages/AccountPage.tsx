@@ -63,7 +63,7 @@ function createMockUsage(): UsageSummary {
 }
 
 export function AccountPage() {
-  const { isAuthenticated, user, token, loginDemo, logout } = useAuth();
+  const { isAuthenticated, user, token, deviceId: currentDeviceId, refreshSession, loginDemo, logout } = useAuth();
   const [devices, setDevices] = useState<ConnectedDevice[]>(MOCK_DEVICES);
   const [usage, setUsage] = useState<UsageSummary>(createMockUsage);
   const [statusMsg, setStatusMsg] = useState<string>('');
@@ -77,17 +77,35 @@ export function AccountPage() {
     let active = true;
     const loadAccountData = async () => {
       try {
-        const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
-        const [devRes, usageRes] = await Promise.all([
+        let activeToken = token;
+        let headers: Record<string, string> = activeToken ? { Authorization: `Bearer ${activeToken}` } : {};
+        let [devRes, usageRes] = await Promise.all([
           fetch('/api/v1/devices', { headers }),
           fetch('/api/v1/usage/summary', { headers }),
         ]);
+
+        if (active && (devRes.status === 401 || usageRes.status === 401)) {
+          const refreshed = await refreshSession();
+          if (refreshed) {
+            activeToken = refreshed;
+            headers = { Authorization: `Bearer ${activeToken}` };
+            [devRes, usageRes] = await Promise.all([
+              fetch('/api/v1/devices', { headers }),
+              fetch('/api/v1/usage/summary', { headers }),
+            ]);
+          }
+        }
 
         let loadedReal = false;
         if (active && devRes.ok) {
           const devData = (await devRes.json()) as ConnectedDevice[];
           if (Array.isArray(devData)) {
-            setDevices(devData);
+            setDevices(
+              devData.map((item) => ({
+                ...item,
+                isCurrent: item.isCurrent || (Boolean(currentDeviceId) && item.id === currentDeviceId),
+              })),
+            );
             loadedReal = true;
           }
         }
@@ -110,7 +128,7 @@ export function AccountPage() {
     return () => {
       active = false;
     };
-  }, [isAuthenticated, token]);
+  }, [currentDeviceId, isAuthenticated, refreshSession, token]);
 
   const handleSimulateTier = async (targetTier: 'FREE' | 'STUDENT_PRO') => {
     setStatusMsg('');
@@ -290,6 +308,18 @@ export function AccountPage() {
           </p>
         </div>
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+          <span
+            style={{
+              padding: '4px 10px',
+              borderRadius: '999px',
+              backgroundColor: '#ECFDF5',
+              color: '#065F46',
+              fontSize: '12px',
+              fontWeight: 700,
+            }}
+          >
+            15m JWT + Rotating Refresh
+          </span>
           <span
             style={{
               padding: '4px 12px',

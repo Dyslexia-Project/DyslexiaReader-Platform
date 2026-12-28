@@ -2,7 +2,10 @@ package com.example.dyslexiaapp.document;
 
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -82,5 +85,79 @@ class DocumentExtractionServiceTest {
             assertThat(page.text()).isEmpty();
             assertThat(page.confidence()).isZero();
         });
+    }
+
+    @Test
+    void stripsRepeatingHeadersPageNumbersAndDehyphenatesMultiPagePdf() throws Exception {
+        byte[] pdfBytes;
+        PDType1Font font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+        try (PDDocument pdf = new PDDocument(); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            for (int p = 1; p <= 3; p++) {
+                PDPage page = new PDPage(PDRectangle.LETTER);
+                pdf.addPage(page);
+                try (PDPageContentStream cs = new PDPageContentStream(pdf, page)) {
+                    drawLine(cs, font, 10, 50, 760, "Dyslexia Research Quarterly - Page " + p);
+                    drawLine(cs, font, 12, 50, 680, "Page " + p + " contains compre-");
+                    drawLine(cs, font, 12, 50, 660, "hensible body prose.");
+                    drawLine(cs, font, 10, 290, 40, String.valueOf(p));
+                }
+            }
+            pdf.save(output);
+            pdfBytes = output.toByteArray();
+        }
+
+        DocumentExtractionResponse result = service.extract(pdfBytes,
+                DocumentExtractionResponse.Format.PDF, "en-US", "trocr", "HANDWRITTEN_IMAGE");
+
+        assertThat(result.sourceType()).isEqualTo("DIGITAL_PDF");
+        assertThat(result.pageCount()).isEqualTo(3);
+        assertThat(result.reconstructedText()).doesNotContain("Dyslexia Research Quarterly");
+        assertThat(result.reconstructedText()).contains("comprehensible body prose.");
+        for (DocumentExtractionResponse.ExtractedPage page : result.pages()) {
+            assertThat(page.text()).doesNotEndWith(String.valueOf(page.pageNumber()));
+        }
+    }
+
+    @Test
+    void preservesReadingOrderForTwoColumnAcademicPdf() throws Exception {
+        byte[] pdfBytes;
+        PDType1Font font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+        try (PDDocument pdf = new PDDocument(); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            PDPage page = new PDPage(PDRectangle.LETTER); // 612 x 792
+            pdf.addPage(page);
+            try (PDPageContentStream cs = new PDPageContentStream(pdf, page)) {
+                // Full-width top banner spanning across center gutter
+                drawLine(cs, font, 14, 72, 740, "Two Column Academic Paper Title Spanning Across The Entire Page Width");
+                // Interleaved Y coordinates across left (x=50) and right (x=340) columns
+                drawLine(cs, font, 11, 50, 660, "Left column line one.");
+                drawLine(cs, font, 11, 340, 660, "Right column line one.");
+                drawLine(cs, font, 11, 50, 640, "Left column line two.");
+                drawLine(cs, font, 11, 340, 640, "Right column line two.");
+                drawLine(cs, font, 11, 50, 620, "Left column line three.");
+                drawLine(cs, font, 11, 340, 620, "Right column line three.");
+            }
+            pdf.save(output);
+            pdfBytes = output.toByteArray();
+        }
+
+        DocumentExtractionResponse result = service.extract(pdfBytes,
+                DocumentExtractionResponse.Format.PDF, "en-US", "trocr", "HANDWRITTEN_IMAGE");
+
+        String text = result.reconstructedText();
+        int idxTitle = text.indexOf("Two Column Academic Paper Title");
+        int idxLeft3 = text.indexOf("Left column line three.");
+        int idxRight1 = text.indexOf("Right column line one.");
+        assertThat(idxTitle).isGreaterThanOrEqualTo(0);
+        assertThat(idxLeft3).isGreaterThan(idxTitle);
+        assertThat(idxRight1).isGreaterThan(idxLeft3);
+    }
+
+    private static void drawLine(
+            PDPageContentStream cs, PDType1Font font, float size, float x, float y, String text) throws Exception {
+        cs.beginText();
+        cs.setFont(font, size);
+        cs.newLineAtOffset(x, y);
+        cs.showText(text);
+        cs.endText();
     }
 }

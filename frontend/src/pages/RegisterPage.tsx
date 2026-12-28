@@ -23,7 +23,13 @@ export function RegisterPage() {
       const res = await fetch('/api/v1/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: name.trim(), email: email.trim(), password }),
+        body: JSON.stringify({
+          name: name.trim(),
+          email: email.trim(),
+          password,
+          deviceName: 'Web Browser — Platform Studio',
+          platform: 'Web Browser',
+        }),
       });
 
       if (res.status === 409) {
@@ -46,18 +52,31 @@ export function RegisterPage() {
         return;
       }
 
-      const data = (await res.json()) as { accessToken?: string; token?: string; id?: string };
+      const data = (await res.json()) as {
+        accessToken?: string;
+        token?: string;
+        refreshToken?: string;
+        deviceId?: string | null;
+        id?: string;
+      };
       const jwt = data.accessToken ?? data.token;
       if (!jwt) {
         setError('Registration succeeded, but no access token was returned. Please sign in.');
         return;
       }
 
-      login(jwt, {
-        id: data.id ?? `user-${Date.now()}`,
-        email: email.trim(),
-        name: name.trim() || email.trim().split('@')[0],
-      });
+      login(
+        jwt,
+        {
+          id: data.id ?? `user-${Date.now()}`,
+          email: email.trim(),
+          name: name.trim() || email.trim().split('@')[0],
+        },
+        {
+          refreshToken: data.refreshToken ?? null,
+          deviceId: data.deviceId ?? null,
+        },
+      );
       navigate('/account');
     } catch {
       setOfflineFallbackReady(true);
