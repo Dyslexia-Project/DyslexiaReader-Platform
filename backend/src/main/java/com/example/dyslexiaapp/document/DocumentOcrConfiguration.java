@@ -18,7 +18,7 @@ public class DocumentOcrConfiguration {
             @Value("${app.documents.ml-service-timeout:5s}") Duration timeout) {
         if (!enabled) return new UnavailableHandwritingOcrClient();
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(
-                HttpClient.newBuilder().connectTimeout(timeout).build());
+                HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(timeout).build());
         requestFactory.setReadTimeout(timeout);
         RestClient restClient = RestClient.builder().baseUrl(baseUrl).requestFactory(requestFactory).build();
         return new HttpHandwritingOcrClient(restClient);

@@ -1,5 +1,35 @@
 # Dyslexia Reader  Platform
 
+## Local stack and contract checks
+
+With Docker and the Compose plugin installed, run `docker compose up --build`
+from the repository root. Open the frontend at <http://localhost:3000>; the API
+is also available at <http://localhost:8080>. PostgreSQL data persists in the
+`postgres-data` volume. These are local development credentials and must not be
+used for staging. The local stack enables demo mode by default: authenticated
+profile and device endpoints remain unavailable until a JWT issuer and audience
+are configured. Optionally set `GOOGLE_CLOUD_API_KEY` in your environment or
+an ignored root `.env` file to enable cloud TTS. Run `docker compose down` to
+stop the stack; `-v` also deletes the local database and model cache.
+If a port is in use, set `BACKEND_PORT`, `FRONTEND_PORT`, or `ML_PORT` before
+starting Compose (for example, `$env:BACKEND_PORT=8081` in PowerShell).
+
+The first run downloads PP-OCRv6 ONNX weights into a persistent volume;
+subsequent starts reuse them. The backend connects to the ML container. Select
+printed-document mode for PP-OCRv6, or pass `model=ppocrv6` to the backend
+extraction API. The TrOCR and CRNN options require their own trained weights;
+they are not included in the default local stack.
+
+CI validates the three schema examples and the desktop repository's profile
+example against the platform schemas. To run this locally, install
+`jsonschema==4.26.0` and run `python scripts/validate_contracts.py
+--desktop-root ../DyslexiaReader-Desktop` using an up-to-date desktop checkout.
+Run the PostgreSQL integration tests with Docker running using
+`cd backend && ./gradlew postgresIntegrationTest` (on Windows use
+`gradlew.bat postgresIntegrationTest`). These test profile and device isolation
+and ETag conflicts using test JWT identities; production token validation is
+not covered by the test security chain. Quota rollback depends on issue #68.
+
 The web platform for Dyslexia Reader: a React dashboard and Java Spring Boot backend for account services, synchronized reading preferences, and cloud text-to-speech.
 
 **Repository:** [DyslexiaPlatform](https://github.com/Dyslexia-Project/DyslexiaPlatform). The native desktop client is maintained in [DyslexiaApp](https://github.com/Dyslexia-Project/DyslexiaApp).
