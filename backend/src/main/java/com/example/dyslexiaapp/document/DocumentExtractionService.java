@@ -1,5 +1,6 @@
 package com.example.dyslexiaapp.document;
 
+import com.example.dyslexiaapp.quota.QuotaEnforcementService;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -10,8 +11,10 @@ import org.apache.poi.xwpf.usermodel.IBodyElement;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.apache.poi.xwpf.usermodel.XWPFParagraph;
 import org.apache.poi.xwpf.usermodel.XWPFTable;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -35,6 +38,7 @@ import java.util.Optional;
 @Service
 public class DocumentExtractionService {
     private static final String PAGE_SEPARATOR = "\n\n";
+    private static final int MAX_SCANNED_OCR_PAGES_PER_REQUEST = 20;
     private static final Map<String, String> LANGUAGES = Map.of(
             "en-US", "en-US", "en-GB", "en-GB", "ro-RO", "ro-RO", "bilingual-en-ro", "bilingual-en-ro");
     private static final Map<String, String> MODELS = Map.of(
@@ -44,6 +48,7 @@ public class DocumentExtractionService {
     private final int maxPages;
     private final float renderDpi;
 
+    @Autowired
     public DocumentExtractionService(HandwritingOcrClient ocrClient,
             @Value("${app.documents.max-pages:80}") int maxPages,
             @Value("${app.documents.pdf-render-dpi:120}") float renderDpi) {
@@ -54,17 +59,29 @@ public class DocumentExtractionService {
 
     public DocumentExtractionResponse extract(byte[] bytes,
             DocumentExtractionResponse.Format format, String language, String model, String imageSourceType) {
+        return extract(bytes, format, language, model, imageSourceType, null, null);
+    }
+
+    public DocumentExtractionResponse extract(byte[] bytes,
+            DocumentExtractionResponse.Format format,
+            String language,
+            String model,
+            String imageSourceType,
+            @Nullable QuotaEnforcementService quotaService,
+            @Nullable QuotaEnforcementService.CallerScope caller) {
         if (bytes.length == 0) throw badRequest("Uploaded file is empty");
         if (!LANGUAGES.containsKey(language)) throw badRequest("Unsupported language; choose en-US, en-GB, ro-RO, or bilingual-en-ro");
         if (!MODELS.containsKey(model)) throw badRequest("Unsupported OCR model; choose trocr, crnn, or ppocrv6");
         try {
             return switch (format) {
-                case PDF -> extractPdf(bytes, language, model);
+                case PDF -> extractPdf(bytes, language, model, quotaService, caller);
                 case DOCX -> extractDocx(bytes, language);
                 case TXT -> extractText(bytes, language);
-                case IMAGE -> extractImage(bytes, language, model, imageSourceType);
+                case IMAGE -> extractImage(bytes, language, model, imageSourceType, quotaService, caller);
             };
         } catch (ResponseStatusException exception) {
+            throw exception;
+        } catch (com.example.dyslexiaapp.quota.QuotaExceededException exception) {
             throw exception;
         } catch (IOException | RuntimeException exception) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
@@ -72,14 +89,22 @@ public class DocumentExtractionService {
         }
     }
 
-    private DocumentExtractionResponse extractPdf(byte[] bytes, String language, String model) throws IOException {
+    private DocumentExtractionResponse extractPdf(
+            byte[] bytes,
+            String language,
+            String model,
+            @Nullable QuotaEnforcementService quotaService,
+            @Nullable QuotaEnforcementService.CallerScope caller) throws IOException {
         List<DocumentExtractionResponse.ExtractedPage> pages = new ArrayList<>();
         List<String> rawPages = new ArrayList<>();
         List<String> reconstructedPages = new ArrayList<>();
         List<DocumentExtractionResponse.ReconstructedWordSpan> wordSpans = new ArrayList<>();
+        List<QuotaEnforcementService.Reservation> reservations = new ArrayList<>();
         boolean scannedPdf = false;
         boolean fallbackUsed = false;
         String ocrEngine = null;
+        int scannedOcrPages = 0;
+
         try (PDDocument pdf = Loader.loadPDF(bytes)) {
             if (pdf.getNumberOfPages() < 1)
                 throw badRequest("PDF must contain at least one page");
@@ -96,17 +121,30 @@ public class DocumentExtractionService {
                 double confidence = 1.0;
                 if (text.isBlank()) {
                     scannedPdf = true;
+                    scannedOcrPages++;
+                    if (scannedOcrPages > MAX_SCANNED_OCR_PAGES_PER_REQUEST) {
+                        throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE,
+                                "Scanned PDF exceeds the maximum of " + MAX_SCANNED_OCR_PAGES_PER_REQUEST + " OCR pages per request");
+                    }
                     ensureSafeRasterSize(pdf.getPage(i));
                     BufferedImage pageImage = renderer.renderImageWithDPI(i, renderDpi, ImageType.RGB);
                     byte[] png = toPng(pageImage);
                     Optional<HandwritingOcrClient.OcrResult> result;
-                    try {
-                        result = ocrClient.isAvailable()
-                                ? ocrClient.recognizePng(png, model, language, "SCANNED_PDF")
-                                : Optional.empty();
-                    } catch (IOException exception) {
-                        throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                                "Handwriting OCR service is unavailable", exception);
+                    if (ocrClient.isAvailable()) {
+                        QuotaEnforcementService.Reservation res = (quotaService != null && caller != null)
+                                ? quotaService.reserveOrThrow(caller, QuotaEnforcementService.ResourceType.OCR_PAGES, 1)
+                                : null;
+                        if (res != null) {
+                            reservations.add(res);
+                        }
+                        try {
+                            result = ocrClient.recognizePng(png, model, language, "SCANNED_PDF");
+                        } catch (IOException exception) {
+                            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                                    "Handwriting OCR service is unavailable", exception);
+                        }
+                    } else {
+                        result = Optional.empty();
                     }
                     if (result.isPresent()) {
                         HandwritingOcrClient.OcrResult recognized = result.get();
@@ -131,7 +169,21 @@ public class DocumentExtractionService {
                 rawPages.add(rawText);
                 reconstructedPages.add(text);
             }
+        } catch (IOException | RuntimeException ex) {
+            if (quotaService != null) {
+                for (QuotaEnforcementService.Reservation res : reservations) {
+                    quotaService.rollbackReservation(res);
+                }
+            }
+            throw ex;
         }
+
+        if (quotaService != null) {
+            for (QuotaEnforcementService.Reservation res : reservations) {
+                quotaService.commitUsageEvent(res);
+            }
+        }
+
         String rawText = String.join(PAGE_SEPARATOR, rawPages);
         String reconstructedText = String.join(PAGE_SEPARATOR, reconstructedPages);
         String engine = fallbackUsed ? "mock-fallback" : (ocrEngine == null ? "pdfbox-native" : ocrEngine);
@@ -169,29 +221,71 @@ public class DocumentExtractionService {
         return oneLogicalPage("PLAIN_TEXT", "utf8-plain", language, text, 1.0);
     }
 
-    private DocumentExtractionResponse extractImage(byte[] bytes, String language, String model,
-            String imageSourceType) throws IOException {
+    private DocumentExtractionResponse extractImage(
+            byte[] bytes,
+            String language,
+            String model,
+            String imageSourceType,
+            @Nullable QuotaEnforcementService quotaService,
+            @Nullable QuotaEnforcementService.CallerScope caller) throws IOException {
         if (!List.of("HANDWRITTEN_IMAGE", "PRINTED_IMAGE").contains(imageSourceType))
             throw badRequest("Image sourceType must be HANDWRITTEN_IMAGE or PRINTED_IMAGE");
-        BufferedImage image = readBoundedImage(bytes);
-        byte[] png = toPng(image);
+
+        byte[] payloadForOcr;
+        if (isWebp(bytes)) {
+            payloadForOcr = bytes;
+        } else {
+            BufferedImage image = readBoundedImage(bytes);
+            payloadForOcr = toPng(image);
+        }
+
+        if (!ocrClient.isAvailable()) {
+            return oneLogicalPage(imageSourceType, "mock-fallback", language, "", 0.0);
+        }
+
+        QuotaEnforcementService.Reservation reservation = (quotaService != null && caller != null)
+                ? quotaService.reserveOrThrow(caller, QuotaEnforcementService.ResourceType.OCR_PAGES, 1)
+                : null;
         Optional<HandwritingOcrClient.OcrResult> result;
         try {
-            result = ocrClient.isAvailable()
-                    ? ocrClient.recognizePng(png, model, language, imageSourceType)
-                    : Optional.empty();
+            result = ocrClient.recognizePng(payloadForOcr, model, language, imageSourceType);
+            if (result.isPresent()) {
+                validateOcrResult(result.get());
+            }
         } catch (IOException exception) {
+            if (quotaService != null && reservation != null) {
+                quotaService.rollbackReservation(reservation);
+            }
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                     "Handwriting OCR service is unavailable", exception);
+        } catch (RuntimeException exception) {
+            if (quotaService != null && reservation != null) {
+                quotaService.rollbackReservation(reservation);
+            }
+            throw exception;
         }
-        if (result.isEmpty())
+
+        if (result.isEmpty()) {
+            if (quotaService != null && reservation != null) {
+                quotaService.rollbackReservation(reservation);
+            }
             return oneLogicalPage(imageSourceType, "mock-fallback", language, "", 0.0);
+        }
+
+        if (quotaService != null && reservation != null) {
+            quotaService.commitUsageEvent(reservation);
+        }
         HandwritingOcrClient.OcrResult recognized = result.get();
-        validateOcrResult(recognized);
         return new DocumentExtractionResponse(1, imageSourceType, recognized.extractionEngine(), language, 1,
                 recognized.rawText(), recognized.reconstructedText(), recognized.confidence(),
                 List.of(new DocumentExtractionResponse.ExtractedPage(1, recognized.reconstructedText(),
                         recognized.confidence())), recognized.wordSpans());
+    }
+
+    private static boolean isWebp(byte[] bytes) {
+        return bytes.length >= 12
+                && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F'
+                && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P';
     }
 
     private static BufferedImage readBoundedImage(byte[] bytes) throws IOException {
@@ -217,7 +311,6 @@ public class DocumentExtractionService {
 
     private DocumentExtractionResponse oneLogicalPage(String sourceType, String engine,
             String language, String text, double confidence) {
-        // DOCX and TXT do not have dependable source pagination; v1 represents them as one logical page.
         return response(sourceType, engine, language,
                 List.of(new DocumentExtractionResponse.ExtractedPage(1, text, confidence)), text, text,
                 confidence, List.of());

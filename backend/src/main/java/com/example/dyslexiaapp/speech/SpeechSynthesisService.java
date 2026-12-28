@@ -1,9 +1,12 @@
 package com.example.dyslexiaapp.speech;
 
+import com.example.dyslexiaapp.quota.QuotaEnforcementService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -23,6 +26,7 @@ public class SpeechSynthesisService {
     private static final Logger logger = LoggerFactory.getLogger(SpeechSynthesisService.class);
     private static final String ROMANIAN_WAVENET_VOICE = "ro-RO-Wavenet-B";
     private static final String ROMANIAN_STANDARD_VOICE = "ro-RO-Standard-B";
+    private static final String SYNTHESIZE_ENDPOINT = "POST /api/v1/speech/synthesize";
 
     public static final List<SpeechDtos.VoiceInfo> SUPPORTED_VOICES = List.of(
             new SpeechDtos.VoiceInfo(
@@ -85,6 +89,8 @@ public class SpeechSynthesisService {
     private final GoogleCloudTtsClient client;
     private final SsmlMarkBuilder markBuilder;
     private final TtsCacheRepository repository;
+    @Nullable
+    private final QuotaEnforcementService quotaService;
     private final ConcurrentHashMap<String, TtsCacheEntry> l1Cache = new ConcurrentHashMap<>();
 
     @Value("${dyslexia.tts.cache-ttl-hours:48}")
@@ -93,9 +99,18 @@ public class SpeechSynthesisService {
     public SpeechSynthesisService(GoogleCloudTtsClient client,
                                   SsmlMarkBuilder markBuilder,
                                   TtsCacheRepository repository) {
+        this(client, markBuilder, repository, null);
+    }
+
+    @Autowired
+    public SpeechSynthesisService(GoogleCloudTtsClient client,
+                                  SsmlMarkBuilder markBuilder,
+                                  TtsCacheRepository repository,
+                                  @Nullable QuotaEnforcementService quotaService) {
         this.client = client;
         this.markBuilder = markBuilder;
         this.repository = repository;
+        this.quotaService = quotaService;
     }
 
     public SpeechDtos.VoiceCatalogResponse getCatalog() {
@@ -109,6 +124,14 @@ public class SpeechSynthesisService {
     }
 
     public SpeechDtos.SynthesizeResponse synthesize(SpeechDtos.SynthesizeRequest request) {
+        return synthesize(request, null, null, null);
+    }
+
+    public SpeechDtos.SynthesizeResponse synthesize(
+            SpeechDtos.SynthesizeRequest request,
+            @Nullable String jwtSubject,
+            @Nullable String clientIp,
+            @Nullable String idempotencyKey) {
         if (request == null || request.text() == null || request.text().trim().isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Text must not be blank");
         }
@@ -126,7 +149,6 @@ public class SpeechSynthesisService {
             resolvedVoiceId = resolveDefaultVoice(request.language());
         } else {
             resolvedVoiceId = resolvedVoiceId.trim();
-            // Accept voice IDs saved by clients before Google replaced these voices.
             if (resolvedVoiceId.equalsIgnoreCase("ro-RO-Wavenet-A")) {
                 resolvedVoiceId = ROMANIAN_WAVENET_VOICE;
             } else if (resolvedVoiceId.equalsIgnoreCase("ro-RO-Standard-A")) {
@@ -143,19 +165,35 @@ public class SpeechSynthesisService {
         resolvedVoiceId = voiceInfo.voiceId();
         String resolvedLanguage = voiceInfo.language();
 
-        // Marks are offsets into the original text, including its whitespace.
         String cacheHash = computeCacheHash(request.text(), resolvedVoiceId, resolvedSpeed);
+        QuotaEnforcementService.CallerScope caller = quotaService != null
+                ? quotaService.resolveCaller(jwtSubject, clientIp)
+                : null;
+
+        // 0. Check Idempotency-Key deduplication first (zero extra charge on retry)
+        if (quotaService != null && caller != null && idempotencyKey != null && !idempotencyKey.isBlank()) {
+            Optional<SpeechDtos.SynthesizeResponse> cachedIdempotent = quotaService.findIdempotentResponse(
+                    caller, SYNTHESIZE_ENDPOINT, idempotencyKey, cacheHash, SpeechDtos.SynthesizeResponse.class);
+            if (cachedIdempotent.isPresent()) {
+                return cachedIdempotent.get();
+            }
+        }
 
         Instant now = Instant.now();
 
-        // 1. Check L1 in-memory cache
+        // 1. Check L1 in-memory cache (zero billed quota deduction)
         TtsCacheEntry l1Entry = l1Cache.get(cacheHash);
         if (l1Entry != null && l1Entry.getExpiresAt().isAfter(now)) {
             logCacheEvent(cacheHash, resolvedVoiceId, request.text().length(), true);
-            return toSynthesizeResponse(l1Entry, true);
+            SpeechDtos.SynthesizeResponse response = toSynthesizeResponse(l1Entry, true);
+            if (quotaService != null && caller != null) {
+                quotaService.recordTtsCacheHit(caller, request.text().length());
+                quotaService.saveIdempotentResponse(caller, SYNTHESIZE_ENDPOINT, idempotencyKey, cacheHash, 200, response);
+            }
+            return response;
         }
 
-        // 2. Check L2 PostgreSQL cache
+        // 2. Check L2 PostgreSQL cache (zero billed quota deduction)
         if (repository != null) {
             try {
                 Optional<TtsCacheEntry> dbEntry = repository.findById(cacheHash);
@@ -164,7 +202,12 @@ public class SpeechSynthesisService {
                     if (entry.getExpiresAt().isAfter(now)) {
                         l1Cache.put(cacheHash, entry);
                         logCacheEvent(cacheHash, resolvedVoiceId, request.text().length(), true);
-                        return toSynthesizeResponse(entry, true);
+                        SpeechDtos.SynthesizeResponse response = toSynthesizeResponse(entry, true);
+                        if (quotaService != null && caller != null) {
+                            quotaService.recordTtsCacheHit(caller, request.text().length());
+                            quotaService.saveIdempotentResponse(caller, SYNTHESIZE_ENDPOINT, idempotencyKey, cacheHash, 200, response);
+                        }
+                        return response;
                     }
                 }
             } catch (Exception ex) {
@@ -172,12 +215,25 @@ public class SpeechSynthesisService {
             }
         }
 
-        // 3. Cache Miss: synthesize via Google Cloud TTS
-        logCacheEvent(cacheHash, resolvedVoiceId, request.text().length(), false);
+        // 3. Cache Miss: atomically reserve quota BEFORE invoking external cloud TTS
+        QuotaEnforcementService.Reservation reservation = null;
+        if (quotaService != null && caller != null) {
+            reservation = quotaService.reserveOrThrow(
+                    caller, QuotaEnforcementService.ResourceType.TTS_CHARS, request.text().length());
+        }
 
-        SsmlMarkBuilder.SsmlPlan plan = markBuilder.buildPlan(request.text(), resolvedLanguage);
-        GoogleCloudTtsClient.SynthesisResult synthesisResult =
-                client.synthesize(plan, resolvedVoiceId, resolvedLanguage, resolvedSpeed);
+        final GoogleCloudTtsClient.SynthesisResult synthesisResult;
+        final SsmlMarkBuilder.SsmlPlan plan;
+        try {
+            logCacheEvent(cacheHash, resolvedVoiceId, request.text().length(), false);
+            plan = markBuilder.buildPlan(request.text(), resolvedLanguage);
+            synthesisResult = client.synthesize(plan, resolvedVoiceId, resolvedLanguage, resolvedSpeed);
+        } catch (RuntimeException ex) {
+            if (quotaService != null && reservation != null) {
+                quotaService.rollbackReservation(reservation);
+            }
+            throw ex;
+        }
 
         List<SpeechDtos.SpeechMark> speechMarks =
                 markBuilder.buildSpeechMarks(plan, synthesisResult.timepoints(), synthesisResult.estimatedDurationMs());
@@ -198,10 +254,7 @@ public class SpeechSynthesisService {
                 expiresAt
         );
 
-        // Store into L1
         l1Cache.put(cacheHash, newEntry);
-
-        // Store into L2
         if (repository != null) {
             try {
                 repository.save(newEntry);
@@ -210,7 +263,7 @@ public class SpeechSynthesisService {
             }
         }
 
-        return new SpeechDtos.SynthesizeResponse(
+        SpeechDtos.SynthesizeResponse response = new SpeechDtos.SynthesizeResponse(
                 1,
                 "cloud",
                 resolvedVoiceId,
@@ -224,6 +277,12 @@ public class SpeechSynthesisService {
                 timingGranularity,
                 speechMarks
         );
+
+        if (quotaService != null && caller != null) {
+            quotaService.commitUsageEvent(reservation);
+            quotaService.saveIdempotentResponse(caller, SYNTHESIZE_ENDPOINT, idempotencyKey, cacheHash, 200, response);
+        }
+        return response;
     }
 
     public static String computeCacheHash(String text, String voiceId, double speed) {
