@@ -6,16 +6,23 @@ interface ConnectedDevice {
   id: string;
   deviceName: string;
   platform: string;
-  lastActive: string;
+  lastActive?: string;
+  lastSeenAt?: string;
   isCurrent?: boolean;
 }
 
-interface MonthlyQuota {
+interface UsageSummary {
+  tier: 'FREE' | 'STUDENT_PRO' | string;
+  tierDisplayName: string;
+  periodMonth?: string;
+  billingCycleReset: string;
   ttsCharsUsed: number;
   ttsCharsLimit: number;
+  ttsCacheHitCharsSaved: number;
+  estimatedCostSavedEur: number;
   ocrPagesUsed: number;
   ocrPagesLimit: number;
-  billingCycleReset: string;
+  simulationEnabled: boolean;
 }
 
 function getNextBillingResetDate(): string {
@@ -40,23 +47,29 @@ const MOCK_DEVICES: ConnectedDevice[] = [
   },
 ];
 
-function createMockQuota(): MonthlyQuota {
+function createMockUsage(): UsageSummary {
   return {
-    ttsCharsUsed: 14250,
-    ttsCharsLimit: 50000,
-    ocrPagesUsed: 23,
-    ocrPagesLimit: 100,
+    tier: 'FREE',
+    tierDisplayName: 'Free',
     billingCycleReset: getNextBillingResetDate(),
+    ttsCharsUsed: 3250,
+    ttsCharsLimit: 10000,
+    ttsCacheHitCharsSaved: 4800,
+    estimatedCostSavedEur: 0.072,
+    ocrPagesUsed: 3,
+    ocrPagesLimit: 10,
+    simulationEnabled: true,
   };
 }
 
 export function AccountPage() {
   const { isAuthenticated, user, token, loginDemo, logout } = useAuth();
   const [devices, setDevices] = useState<ConnectedDevice[]>(MOCK_DEVICES);
-  const [quota, setQuota] = useState<MonthlyQuota>(createMockQuota);
+  const [usage, setUsage] = useState<UsageSummary>(createMockUsage);
   const [statusMsg, setStatusMsg] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [usingMock, setUsingMock] = useState<boolean>(true);
+  const [switchingTier, setSwitchingTier] = useState<boolean>(false);
 
   useEffect(() => {
     if (!isAuthenticated) return;
@@ -65,9 +78,9 @@ export function AccountPage() {
     const loadAccountData = async () => {
       try {
         const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
-        const [devRes, quotaRes] = await Promise.all([
+        const [devRes, usageRes] = await Promise.all([
           fetch('/api/v1/devices', { headers }),
-          fetch('/api/v1/quotas/me', { headers }),
+          fetch('/api/v1/usage/summary', { headers }),
         ]);
 
         let loadedReal = false;
@@ -78,10 +91,10 @@ export function AccountPage() {
             loadedReal = true;
           }
         }
-        if (active && quotaRes.ok) {
-          const quotaData = (await quotaRes.json()) as MonthlyQuota;
-          if (typeof quotaData?.ttsCharsUsed === 'number') {
-            setQuota(quotaData);
+        if (active && usageRes.ok) {
+          const usageData = (await usageRes.json()) as UsageSummary;
+          if (typeof usageData?.ttsCharsUsed === 'number') {
+            setUsage(usageData);
             loadedReal = true;
           }
         }
@@ -98,6 +111,49 @@ export function AccountPage() {
       active = false;
     };
   }, [isAuthenticated, token]);
+
+  const handleSimulateTier = async (targetTier: 'FREE' | 'STUDENT_PRO') => {
+    setStatusMsg('');
+    setErrorMsg('');
+    setSwitchingTier(true);
+
+    if (usingMock) {
+      setUsage((prev) => ({
+        ...prev,
+        tier: targetTier,
+        tierDisplayName: targetTier === 'STUDENT_PRO' ? 'Student Pro' : 'Free',
+        ttsCharsLimit: targetTier === 'STUDENT_PRO' ? 300000 : 10000,
+        ocrPagesLimit: targetTier === 'STUDENT_PRO' ? 250 : 10,
+      }));
+      setStatusMsg(
+        `Preview switched to ${targetTier === 'STUDENT_PRO' ? 'Student Pro' : 'Free'} tier.`,
+      );
+      setSwitchingTier(false);
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/v1/subscriptions/simulate-tier', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ tier: targetTier }),
+      });
+      if (!res.ok) {
+        setErrorMsg(`Could not switch tier (HTTP ${res.status}).`);
+        return;
+      }
+      const updated = (await res.json()) as UsageSummary;
+      setUsage(updated);
+      setStatusMsg(`Account tier switched to ${updated.tierDisplayName}.`);
+    } catch {
+      setErrorMsg('Network error while switching simulated tier.');
+    } finally {
+      setSwitchingTier(false);
+    }
+  };
 
   const handleRevokeDevice = async (device: ConnectedDevice) => {
     setStatusMsg('');
@@ -197,12 +253,13 @@ export function AccountPage() {
 
   const ttsPercent = Math.min(
     100,
-    Math.round((quota.ttsCharsUsed / Math.max(1, quota.ttsCharsLimit)) * 100),
+    Math.round((usage.ttsCharsUsed / Math.max(1, usage.ttsCharsLimit)) * 100),
   );
   const ocrPercent = Math.min(
     100,
-    Math.round((quota.ocrPagesUsed / Math.max(1, quota.ocrPagesLimit)) * 100),
+    Math.round((usage.ocrPagesUsed / Math.max(1, usage.ocrPagesLimit)) * 100),
   );
+  const isPro = usage.tier === 'STUDENT_PRO';
 
   return (
     <div
@@ -232,20 +289,34 @@ export function AccountPage() {
             Signed in as <strong style={{ color: '#0F172A' }}>{user?.name}</strong> ({user?.email})
           </p>
         </div>
-        {usingMock && (
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
           <span
             style={{
-              padding: '4px 10px',
+              padding: '4px 12px',
               borderRadius: '999px',
-              backgroundColor: '#FEF3C7',
-              color: '#92400E',
+              backgroundColor: isPro ? '#EDE9FE' : '#E0F2FE',
+              color: isPro ? '#5B21B6' : '#075985',
               fontSize: '12px',
               fontWeight: 700,
             }}
           >
-            Demonstration Quota &amp; Devices Preview
+            Plan: {usage.tierDisplayName || usage.tier}
           </span>
-        )}
+          {usingMock && (
+            <span
+              style={{
+                padding: '4px 10px',
+                borderRadius: '999px',
+                backgroundColor: '#FEF3C7',
+                color: '#92400E',
+                fontSize: '12px',
+                fontWeight: 700,
+              }}
+            >
+              Demonstration Quota &amp; Devices Preview
+            </span>
+          )}
+        </div>
       </div>
 
       {statusMsg && (
@@ -306,9 +377,34 @@ export function AccountPage() {
           <h2 style={{ margin: 0, fontSize: '18px', color: '#0F172A' }}>
             Monthly Cloud TTS &amp; ML OCR Quotas
           </h2>
-          <span style={{ fontSize: '12px', color: '#475569' }}>
-            Resets on {quota.billingCycleReset}
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '12px', color: '#475569' }}>
+              Resets on {usage.billingCycleReset}
+            </span>
+            {usage.simulationEnabled && (
+              <button
+                type="button"
+                disabled={switchingTier}
+                onClick={() => void handleSimulateTier(isPro ? 'FREE' : 'STUDENT_PRO')}
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: '6px',
+                  border: '1px solid #7E22CE',
+                  backgroundColor: isPro ? '#FFFFFF' : '#F3E8FF',
+                  color: '#5B21B6',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  cursor: switchingTier ? 'wait' : 'pointer',
+                }}
+              >
+                {switchingTier
+                  ? 'Switching...'
+                  : isPro
+                    ? 'Simulate Free Tier (10k chars / 10 pages)'
+                    : 'Simulate Student Pro (300k chars / 250 pages)'}
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Cloud TTS Bar */}
@@ -326,7 +422,7 @@ export function AccountPage() {
           >
             <strong>Cloud Neural TTS Synthesis</strong>
             <span style={{ color: '#334155' }}>
-              {quota.ttsCharsUsed.toLocaleString()} / {quota.ttsCharsLimit.toLocaleString()}{' '}
+              {usage.ttsCharsUsed.toLocaleString()} / {usage.ttsCharsLimit.toLocaleString()}{' '}
               characters ({ttsPercent}%)
             </span>
           </div>
@@ -356,7 +452,7 @@ export function AccountPage() {
         </div>
 
         {/* ML OCR Bar */}
-        <div>
+        <div style={{ marginBottom: '18px' }}>
           <div
             style={{
               display: 'flex',
@@ -370,7 +466,7 @@ export function AccountPage() {
           >
             <strong>ML Handwriting &amp; Document OCR</strong>
             <span style={{ color: '#334155' }}>
-              {quota.ocrPagesUsed} / {quota.ocrPagesLimit} pages ({ocrPercent}%)
+              {usage.ocrPagesUsed} / {usage.ocrPagesLimit} pages ({ocrPercent}%)
             </span>
           </div>
           <div
@@ -395,6 +491,32 @@ export function AccountPage() {
                 transition: 'width 0.25s ease',
               }}
             />
+          </div>
+        </div>
+
+        {/* Cache Hit Savings Card */}
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '12px',
+            padding: '12px 14px',
+            borderRadius: '8px',
+            backgroundColor: '#ECFDF5',
+            border: '1px solid #A7F3D0',
+            color: '#065F46',
+            fontSize: '13px',
+          }}
+        >
+          <div>
+            <strong>SHA-256 TTS Cache Savings:</strong>{' '}
+            {usage.ttsCacheHitCharsSaved.toLocaleString()} characters served free from cache this
+            month (not deducted from your quota).
+          </div>
+          <div style={{ fontWeight: 700 }}>
+            Est. Cloud Cost Saved: €{usage.estimatedCostSavedEur.toFixed(4)}
           </div>
         </div>
       </section>
@@ -468,7 +590,7 @@ export function AccountPage() {
                     )}
                   </div>
                   <div style={{ fontSize: '12px', color: '#475569', marginTop: '2px' }}>
-                    {device.platform} • {device.lastActive}
+                    {device.platform} • {device.lastActive ?? device.lastSeenAt ?? 'Connected'}
                   </div>
                 </div>
 
