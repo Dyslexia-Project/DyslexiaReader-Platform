@@ -1,0 +1,110 @@
+# Hardened Staging Docker Compose configuration.
+# Security & cost guardrails:
+# - PostgreSQL and ml-service stay strictly on an internal Docker network (zero public host ports).
+# - DEMO_MODE=false and APP_BILLING_SIMULATION_ENABLED=false are enforced.
+# - APP_JWT_SECRET (>= 32 bytes) and POSTGRES_PASSWORD must be supplied via environment secrets.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-dyslexia_reader}
+      POSTGRES_USER: ${POSTGRES_USER:-dyslexia}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in staging secrets}
+    volumes:
+      - postgres-staging-data:/var/lib/postgresql/data
+    networks:
+      - internal
+    mem_limit: 512m
+    cpus: "0.50"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dyslexia} -d ${POSTGRES_DB:-dyslexia_reader}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  ml-weights:
+    image: dyslexia-ml-staging
+    build: ./ml-service
+    user: "0:0"
+    volumes:
+      - ml-staging-models:/app/models
+    networks:
+      - internal
+    command:
+      - sh
+      - -ec
+      - |
+        if [ ! -s /app/models/ppocrv6/inference.onnx ] || [ ! -s /app/models/ppocrv6/dict.txt ]; then
+          python -m training.download_ppocrv6 --output-dir /app/models/ppocrv6
+        fi
+        chown -R 10001:10001 /app/models
+
+  ml-service:
+    image: dyslexia-ml-staging
+    restart: unless-stopped
+    environment:
+      MODEL_DIR: /app/models
+      DEFAULT_MODEL: ppocrv6
+    volumes:
+      - ml-staging-models:/app/models:ro
+    networks:
+      - internal
+    mem_limit: 1536m
+    cpus: "1.00"
+    depends_on:
+      ml-weights:
+        condition: service_completed_successfully
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-dyslexia_reader}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-dyslexia}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in staging secrets}
+      DEMO_MODE: "false"
+      APP_BILLING_SIMULATION_ENABLED: "false"
+      APP_JWT_SECRET: ${APP_JWT_SECRET:?Set APP_JWT_SECRET (>= 32 bytes) in staging secrets}
+      APP_CORS_ALLOWED_ORIGINS: ${APP_CORS_ALLOWED_ORIGINS:?Set APP_CORS_ALLOWED_ORIGINS to your staging frontend origin}
+      JWT_ISSUER_URI: ${JWT_ISSUER_URI:-}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-}
+      ML_SERVICE_ENABLED: "true"
+      ML_SERVICE_URL: http://ml-service:8000
+      ML_SERVICE_TIMEOUT: ${ML_SERVICE_TIMEOUT:-60s}
+      GOOGLE_CLOUD_API_KEY: ${GOOGLE_CLOUD_API_KEY:-}
+      DYSLEXIA_TTS_DEMO_MODE: "false"
+      APP_QUOTA_ANON_TTS_CHARS_PER_HOUR: "2500"
+      APP_QUOTA_ANON_OCR_PAGES_PER_HOUR: "3"
+    networks:
+      - internal
+      - edge
+    mem_limit: 768m
+    cpus: "0.75"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ml-service:
+        condition: service_healthy
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    networks:
+      - edge
+    ports:
+      - "${STAGING_HTTP_BIND:-127.0.0.1:8088}:80"
+    mem_limit: 128m
+    cpus: "0.25"
+    depends_on:
+      - backend
+
+networks:
+  internal:
+    internal: true
+  edge:
+
+volumes:
+  postgres-staging-data:
+  ml-staging-models:

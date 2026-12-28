@@ -1,0 +1,44 @@
+name: Staging Deploy (Manual Opt-In)
+
+# Strictly manual dispatch — never runs on push/PR so zero Actions minutes or
+# cloud deploys are triggered unless explicitly invoked after configuring secrets.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type DEPLOY to trigger the configured staging deploy hook'
+        required: true
+        default: 'DRY_RUN'
+
+concurrency:
+  group: staging-deploy
+  cancel-in-progress: true
+
+jobs:
+  deploy-staging:
+    name: Trigger Staging Deployment Hook
+    runs-on: ubuntu-latest
+    if: vars.STAGING_DEPLOY_ENABLED == 'true' && inputs.confirm == 'DEPLOY'
+    steps:
+      - name: Validate Staging Deploy Hook Secret
+        env:
+          DEPLOY_HOOK: ${{ secrets.STAGING_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$DEPLOY_HOOK" ]; then
+            echo "STAGING_DEPLOY_HOOK_URL secret is not configured. Aborting."
+            exit 1
+          fi
+          case "$DEPLOY_HOOK" in
+            https://*) ;;
+            *)
+              echo "STAGING_DEPLOY_HOOK_URL must use HTTPS."
+              exit 1
+              ;;
+          esac
+
+      - name: Trigger Staging Deploy Hook
+        env:
+          DEPLOY_HOOK: ${{ secrets.STAGING_DEPLOY_HOOK_URL }}
+        run: |
+          curl --fail --silent --show-error -X POST "$DEPLOY_HOOK"
+          echo "Staging deployment hook triggered."
