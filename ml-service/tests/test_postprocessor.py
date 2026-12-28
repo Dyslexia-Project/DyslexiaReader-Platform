@@ -522,7 +522,8 @@ def test_reranker_keeps_protected_literals(text, language, preferred, expected) 
     [
         ("invatamant", "învățământ"),
         ("stiinta", "știință"),
-        ("constiinta", "conștiință"),
+        ("constiinta", "conștiința"),
+        ("cunostinte", "cunoștințe"),
         ("ecuatie", "ecuație"),
         ("intelegere", "înțelegere"),
         ("şcoală", "școală"),

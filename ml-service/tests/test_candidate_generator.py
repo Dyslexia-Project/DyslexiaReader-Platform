@@ -49,7 +49,7 @@ def _read_lexicon_text(name: str) -> str:
 # `uv run --no-project --with wordfreq==3.1.1 python training/build_lexicons.py`).
 _EXPECTED_LEXICON_SHA256 = {
     "en_core.txt": "06ed16155ca148ec9cca55d797def9f5b2f2ce38ac116cfbb5579847fb32d99a",
-    "ro_core.txt": "e1f4c8434cee28394f1cdc9cc3bbac53b5c81db9ca998d2313ccc489b83ae294",
+    "ro_core.txt": "57714b6077169e00ec037cda4b5995622214c4f9169227c2ea49b6f17fda4b70",
 }
 
 
