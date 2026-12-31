@@ -5,12 +5,16 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
+import sys
 from pathlib import Path
 from urllib.request import Request, urlopen
 
 _RECOGNITION_REPO = "PaddlePaddle/PP-OCRv6_small_rec_onnx"
 _DETECTION_REPO = "PaddlePaddle/PP-OCRv6_small_det_onnx"
 _USER_AGENT = "dyslexia-ml-service/ppocrv6-downloader"
+
+# Romanian comma-below letters the recognition dictionary must cover.
+_ROMANIAN_REQUIRED = set("ăâîșțĂÂÎȘȚ")
 
 
 def _download(repo: str, filename: str, destination: Path) -> None:
@@ -64,6 +68,20 @@ def download(output_dir: Path, *, with_detector: bool = False) -> None:
         characters.append(" ")
     (output_dir / "dict.txt").write_text("\n".join(characters) + "\n", encoding="utf-8")
     print(f"Saved {len(characters)} CTC characters to {output_dir / 'dict.txt'}")
+
+    # Verify the Romanian comma-below charset is present; the default Paddle recognition
+    # dictionary ships Chinese+English and omits ăâîșțĂÂÎȘȚ, which silently degrades
+    # ro-RO / bilingual recognition. Warn loudly so a Latin/RO weight set can be used.
+    missing = _ROMANIAN_REQUIRED - set(characters)
+    if missing:
+        print(
+            "WARNING: PP-OCRv6 dictionary is missing Romanian characters "
+            f"{''.join(sorted(missing))}. ro-RO / bilingual-en-ro recognition will be "
+            "degraded; download the Latin recognition weights instead.",
+            file=sys.stderr,
+        )
+    else:
+        print("Romanian charset check passed: all of ăâîșțĂÂÎȘȚ are present.")
 
     if with_detector:
         print(f"Downloading optional PP-OCRv6 small detector to {output_dir / 'det.onnx'}")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
 
@@ -10,8 +11,27 @@ import numpy as np
 
 from ml_core.models.base import LinePrediction, TokenConfidence
 
+logger = logging.getLogger(__name__)
+
 IMAGE_HEIGHT = 48
 MAX_IMAGE_WIDTH = 3200
+
+# Romanian comma-below letters the recognizer must be able to emit for ro-RO /
+# bilingual-en-ro handwriting (ă â î ș ț and their capitals).
+ROMANIAN_REQUIRED_CHARS = frozenset("ăâîșțĂÂÎȘȚ")
+
+
+def missing_romanian_chars(characters: tuple[str, ...] | list[str]) -> frozenset[str]:
+    """Return the required Romanian characters absent from a recognition dictionary.
+
+    An empty result means the dictionary covers the full Romanian comma-below charset.
+    """
+    return frozenset(ROMANIAN_REQUIRED_CHARS - set(characters))
+
+
+def supports_romanian(characters: tuple[str, ...] | list[str]) -> bool:
+    """True when the dictionary can emit every required Romanian comma-below glyph."""
+    return not missing_romanian_chars(characters)
 
 
 def prepare_ppocrv6_input(line_image: np.ndarray) -> np.ndarray:
@@ -95,7 +115,7 @@ def ctc_greedy_decode(
 class PpOcrV6OnnxRecognizer:
     """Run PP-OCRv6 small recognition with CPU-only ONNX Runtime."""
 
-    engine_name = "crnn-bilstm-ctc"
+    engine_name = "ppocrv6-onnx"
 
     def __init__(self, model_dir: str | Path = "models") -> None:
         self._session = None
@@ -125,6 +145,20 @@ class PpOcrV6OnnxRecognizer:
         )
         if not characters:
             return
+
+        # Capability check: warn clearly if the loaded dictionary cannot emit the Romanian
+        # comma-below glyphs, which silently degrades ro-RO / bilingual recognition (the
+        # default Paddle dict ships Chinese+English and omits ăâîșțĂÂÎȘȚ).
+        missing = missing_romanian_chars(characters)
+        if missing:
+            logger.warning(
+                "PP-OCRv6 dictionary at %s is missing Romanian characters %s; "
+                "ro-RO / bilingual-en-ro recognition will be degraded. Use the Latin "
+                "recognition weights (see training/download_ppocrv6.py).",
+                dictionary_path,
+                "".join(sorted(missing)),
+            )
+
         from onnxruntime import InferenceSession
 
         self._session = InferenceSession(

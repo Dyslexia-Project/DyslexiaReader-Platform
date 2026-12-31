@@ -3,9 +3,12 @@ import numpy as np
 
 from ml_core.models.ppocr_v6_onnx import (
     MAX_IMAGE_WIDTH,
+    ROMANIAN_REQUIRED_CHARS,
     PpOcrV6OnnxRecognizer,
     ctc_greedy_decode,
+    missing_romanian_chars,
     prepare_ppocrv6_input,
+    supports_romanian,
 )
 from training.download_ppocrv6 import _parse_character_dict
 
@@ -105,3 +108,34 @@ def test_dictionary_parser_preserves_quoted_and_unicode_characters():
 """
 
     assert _parse_character_dict(config) == ["a", "'", " ", "\\", "ă"]
+
+
+def test_romanian_charset_capability_check():
+    # A full Romanian comma-below dictionary passes; a dictionary missing some glyphs
+    # reports exactly which required characters are absent.
+    full = list("abcăâîșțĂÂÎȘȚ ")
+    assert supports_romanian(full)
+    assert missing_romanian_chars(full) == frozenset()
+
+    partial = list("abcăâî ")  # missing ș ț and all capitals
+    assert not supports_romanian(partial)
+    assert missing_romanian_chars(partial) == frozenset(ROMANIAN_REQUIRED_CHARS - set(partial))
+    assert {"ș", "ț", "Ș", "Ț"} <= missing_romanian_chars(partial)
+
+
+def test_recognizer_warns_on_missing_romanian_charset(tmp_path, caplog):
+    # A loaded dictionary without the Romanian glyphs logs a clear capability warning.
+    import logging
+
+    model_root = tmp_path / "ppocrv6"
+    model_root.mkdir()
+    # A minimal (non-RO) dictionary plus a stub model file so load is attempted.
+    (model_root / "dict.txt").write_text("\n".join(list("abc ")) + "\n", encoding="utf-8")
+    (model_root / "rec.onnx").write_bytes(b"not-a-real-model")
+    with caplog.at_level(logging.WARNING):
+        # Load will ultimately fail on the bogus ONNX, but the charset warning fires first.
+        try:
+            PpOcrV6OnnxRecognizer(tmp_path)
+        except Exception:
+            pass
+    assert any("missing Romanian characters" in record.message for record in caplog.records)

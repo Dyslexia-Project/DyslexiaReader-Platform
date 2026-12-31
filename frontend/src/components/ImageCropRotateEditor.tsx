@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
+import { useProfile } from '../context/ProfileContext';
 
 interface ImageCropRotateEditorProps {
   file: File;
@@ -23,6 +24,7 @@ export function ImageCropRotateEditor({
   file,
   onProcessedFileChange,
 }: ImageCropRotateEditorProps) {
+  const { theme } = useProfile();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
 
@@ -269,9 +271,9 @@ export function ImageCropRotateEditor({
   const buttonStyle = {
     padding: '7px 12px',
     borderRadius: '6px',
-    border: '1px solid #94A3B8',
-    backgroundColor: '#FFFFFF',
-    color: '#0F172A',
+    border: `1px solid ${theme.border}`,
+    backgroundColor: theme.surfaceElevated,
+    color: theme.text,
     cursor: 'pointer',
     fontSize: '13px',
     fontWeight: 600,
@@ -284,9 +286,9 @@ export function ImageCropRotateEditor({
         marginTop: '16px',
         padding: '16px',
         borderRadius: '10px',
-        border: '1px solid #CBD5E1',
-        backgroundColor: '#FFFFFF',
-        color: '#0F172A',
+        border: `1px solid ${theme.border}`,
+        backgroundColor: theme.surface,
+        color: theme.text,
       }}
     >
       <div
@@ -300,10 +302,10 @@ export function ImageCropRotateEditor({
         }}
       >
         <div>
-          <strong style={{ fontSize: '15px', color: '#0F172A' }}>
+          <strong style={{ fontSize: '15px', color: theme.text }}>
             Image Crop &amp; Rotate Preview
           </strong>
-          <div style={{ fontSize: '13px', color: '#475569', marginTop: '2px' }}>
+          <div style={{ fontSize: '13px', color: theme.mutedText, marginTop: '2px' }}>
             Drag on the image or use numeric crop controls. Orientation: <strong>{rotation}°</strong>
             {hasActiveCrop ? ' • Custom crop applied' : ' • Full image'}
           </div>
@@ -322,9 +324,9 @@ export function ImageCropRotateEditor({
             aria-expanded={showNumericCrop}
             style={{
               ...buttonStyle,
-              borderColor: showNumericCrop ? '#155EEF' : '#94A3B8',
-              backgroundColor: showNumericCrop ? '#EFF6FF' : '#FFFFFF',
-              color: showNumericCrop ? '#1E3A8A' : '#0F172A',
+              borderColor: showNumericCrop ? theme.focus : theme.border,
+              backgroundColor: showNumericCrop ? theme.focus : theme.surfaceElevated,
+              color: showNumericCrop ? theme.onFocus : theme.text,
             }}
             disabled={previewFailed}
           >
@@ -337,9 +339,9 @@ export function ImageCropRotateEditor({
               style={{
                 padding: '7px 12px',
                 borderRadius: '6px',
-                border: '1px solid #D97706',
-                backgroundColor: '#FFFBEB',
-                color: '#92400E',
+                border: `1px solid ${theme.focus}`,
+                backgroundColor: theme.surfaceElevated,
+                color: theme.text,
                 cursor: 'pointer',
                 fontSize: '13px',
                 fontWeight: 600,
@@ -357,8 +359,8 @@ export function ImageCropRotateEditor({
             marginBottom: '12px',
             padding: '12px',
             borderRadius: '8px',
-            backgroundColor: '#F8FAFC',
-            border: '1px solid #E2E8F0',
+            backgroundColor: theme.background,
+            border: `1px solid ${theme.borderSubtle}`,
             display: 'flex',
             flexWrap: 'wrap',
             gap: '12px',
@@ -375,7 +377,7 @@ export function ImageCropRotateEditor({
           ).map(({ key, label }) => (
             <label
               key={key}
-              style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '12px', fontWeight: 600, color: '#334155' }}
+              style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '12px', fontWeight: 600, color: theme.text }}
             >
               {label}
               <input
@@ -394,9 +396,9 @@ export function ImageCropRotateEditor({
                   width: '84px',
                   padding: '6px 8px',
                   borderRadius: '6px',
-                  border: '1px solid #CBD5E1',
-                  backgroundColor: '#FFFFFF',
-                  color: '#0F172A',
+                  border: `1px solid ${theme.border}`,
+                  backgroundColor: theme.surfaceElevated,
+                  color: theme.text,
                 }}
               />
             </label>
@@ -409,8 +411,8 @@ export function ImageCropRotateEditor({
               padding: '7px 14px',
               borderRadius: '6px',
               border: 'none',
-              backgroundColor: '#155EEF',
-              color: '#FFFFFF',
+              backgroundColor: theme.focus,
+              color: theme.onFocus,
               fontSize: '13px',
               fontWeight: 600,
               cursor: 'pointer',
@@ -432,9 +434,9 @@ export function ImageCropRotateEditor({
           style={{
             padding: '16px',
             borderRadius: '8px',
-            backgroundColor: '#F8FAFC',
-            border: '1px solid #E2E8F0',
-            color: '#334155',
+            backgroundColor: theme.background,
+            border: `1px solid ${theme.borderSubtle}`,
+            color: theme.text,
             fontSize: '14px',
           }}
         >
@@ -452,9 +454,9 @@ export function ImageCropRotateEditor({
             style={{
               maxWidth: '100%',
               borderRadius: '6px',
-              border: '1px solid #94A3B8',
+              border: `1px solid ${theme.border}`,
               cursor: 'crosshair',
-              backgroundColor: '#E2E8F0',
+              backgroundColor: theme.background,
               touchAction: 'none',
             }}
           />

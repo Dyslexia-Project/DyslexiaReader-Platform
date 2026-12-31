@@ -29,6 +29,8 @@ export interface ExtractedPage {
   pageNumber: number;
   text: string;
   confidence: number;
+  /** Optional raw (literal) transcription for this page, before reconstruction. */
+  rawText?: string;
 }
 
 export interface ReconstructedWordSpan {
@@ -55,3 +57,24 @@ export interface DocumentExtractResponse {
 
 export type UiExtractionMode = 'AUTO_DETECT' | 'PRINTED_DOCUMENT' | 'DYSLEXIC_HANDWRITING';
 export type HandwritingModelChoice = 'trocr-onnx' | 'crnn-bilstm-ctc';
+
+export type SpanDecision = 'unreviewed' | 'accepted' | 'reverted';
+
+/**
+ * Structured payload handed from Upload Studio to the Reader via router state.
+ * Backwards compatible: older callers may pass only `importedText`.
+ */
+export interface ReaderImportState {
+  importId: number;
+  fileName?: string;
+  /** Flattened text for the current selection (backwards-compatible fallback). */
+  importedText: string;
+  /** Full structured extraction result, preserving wordSpans, pages and rawText. */
+  extractionResult?: DocumentExtractResponse;
+  /** Per-span accept/revert decisions keyed by original wordSpans index. */
+  spanDecisions?: Record<number, SpanDecision>;
+  /** Page the user was viewing in the Studio (0-based). */
+  activePage?: number;
+  /** Reading mode the user last used in the Studio. */
+  viewMode?: 'assisted' | 'literal';
+}

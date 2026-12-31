@@ -22,6 +22,7 @@ ExtractionEngine = Literal[
     "tesseract-printed",
     "trocr-onnx",
     "crnn-bilstm-ctc",
+    "ppocrv6-onnx",
     "mock-fallback",
 ]
 
@@ -49,14 +50,20 @@ class ExtractedPage(BaseModel):
 
     pageNumber: int = Field(..., ge=1)
     text: str
+    rawText: str | None = Field(
+        default=None,
+        description="Optional literal page text prior to dyslexia-aware post-correction.",
+    )
     confidence: float = Field(..., ge=0.0, le=1.0)
 
 
 class ReconstructedWordSpan(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    start: int = Field(..., ge=0, description="Start character offset in reconstructedText.")
-    end: int = Field(..., ge=0, description="Exclusive end character offset in reconstructedText.")
+    start: int = Field(..., ge=0, description="Start UTF-16 code-unit offset in reconstructedText.")
+    end: int = Field(
+        ..., ge=0, description="Exclusive UTF-16 code-unit offset in reconstructedText."
+    )
     literalText: str
     reconstructedText: str
     confidence: float = Field(..., ge=0.0, le=1.0)

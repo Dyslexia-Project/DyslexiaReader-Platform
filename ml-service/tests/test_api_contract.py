@@ -75,7 +75,7 @@ def _build_test_service(max_upload_bytes: int = 15 * 1024 * 1024) -> Handwriting
         recognizer_factories={
             "trocr": lambda _s: _StubRecognizer("trocr-onnx"),
             "crnn": lambda _s: _StubRecognizer("crnn-bilstm-ctc"),
-            "ppocrv6": lambda _s: _StubRecognizer("crnn-bilstm-ctc"),
+            "ppocrv6": lambda _s: _StubRecognizer("ppocrv6-onnx"),
         },
     )
 
@@ -182,7 +182,7 @@ def test_ppocrv6_romanian_conforms_to_contract(client: TestClient, contract_sche
     body = resp.json()
     validate(instance=body, schema=contract_schema)
     assert body["language"] == "ro-RO"
-    assert body["extractionEngine"] == "crnn-bilstm-ctc"
+    assert body["extractionEngine"] == "ppocrv6-onnx"
 
 
 # --------------------------------------------------------------------------------------
@@ -211,6 +211,23 @@ def test_oversized_upload_returns_413() -> None:
                 data={"model": "trocr"},
             )
         assert resp.status_code == 413
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_upload_within_max_bytes_with_multipart_overhead_succeeds() -> None:
+    png = _png_bytes()
+    exact_service = _build_test_service(max_upload_bytes=len(png))
+    app.dependency_overrides[get_service] = lambda: exact_service
+    app.dependency_overrides[get_settings] = lambda: exact_service._settings
+    try:
+        with TestClient(app) as test_client:
+            resp = test_client.post(
+                "/ml/v1/handwriting/recognize",
+                files={"file": ("exact.png", png, "image/png")},
+                data={"model": "trocr"},
+            )
+        assert resp.status_code == 200, resp.text
     finally:
         app.dependency_overrides.clear()
 

@@ -76,6 +76,11 @@ _PHONETIC_RULES: tuple[tuple[str, str], ...] = (
 
 _KEEP_CONFIDENCE = 0.70  # token already valid & >= this stays untouched (also low-conf cut)
 _MERGED_WORD_MAX_RANK = 500
+# Adjacent split-word merging accepts a more generous frequency window than the merged-
+# word *splitter*: forming a single real lexicon word out of OCR-fragmented pieces
+# (``bi se rică`` -> ``biserică``) is strong evidence on its own, and many valid merge
+# targets (``biserică``) sit well outside the top 500.
+_MERGE_WORD_MAX_RANK = 20000
 _MERGED_WORD_MAX_SCORE = 18.0
 _MERGED_WORD_MIN_MARGIN = math.log(5.0)
 _CAPITALIZED_SPLIT_STARTS = frozenset(
@@ -116,7 +121,9 @@ _CAPITALIZED_SPLIT_STARTS = frozenset(
     }
 )
 
-# Confidence floors reported for an accepted correction, by kind.
+# Confidence floors reported for an accepted correction, by kind. Used as the base term
+# of the fused confidence (see _fuse_confidence) so a correction never drops below the
+# kind's conservative floor while still reflecting visual/edit/reranker evidence.
 _CORRECTION_CONFIDENCE: dict[str, float] = {
     "MIRROR_REVERSAL": 0.80,
     "TRANSPOSITION": 0.82,
@@ -124,8 +131,49 @@ _CORRECTION_CONFIDENCE: dict[str, float] = {
     "PHONETIC_SPELLING": 0.78,
 }
 
+
+def _fuse_confidence(
+    kind: str,
+    *,
+    htr_conf: float,
+    edit_cost: float,
+    delta_pll: float | None = None,
+) -> float:
+    """Fuse HTR token confidence, edit cost, and reranker margin into a span confidence.
+
+    Instead of returning a flat per-``kind`` constant, blend three evidence sources,
+    clamped to ``[0.0, 1.0]`` and floored at the kind's conservative base:
+
+    - ``htr_conf``: the recognizer's visual confidence for the token. Low visual
+      confidence modestly lowers the reported certainty.
+    - ``edit_cost``: the weighted edit distance to the candidate. A cheaper, more
+      plausible edit raises confidence; a costlier one lowers it.
+    - ``delta_pll``: the masked-LM log-prob margin of the winner over the literal, when
+      the contextual reranker decided the slot. A larger margin raises confidence.
+
+    The result stays at or above ``_CORRECTION_CONFIDENCE[kind]`` so a correction is never
+    reported less confidently than its taxonomy floor, and never exceeds 1.0.
+    """
+    base = _CORRECTION_CONFIDENCE.get(kind, 0.75)
+    # Edit-cost term: full credit at cost 0, tapering to 0 at the max accepted cost.
+    edit_term = 0.12 * max(0.0, 1.0 - min(edit_cost, _MAX_CANDIDATE_COST) / _MAX_CANDIDATE_COST)
+    # Visual term: small penalty as HTR confidence falls below 1.0.
+    visual_term = -0.08 * (1.0 - min(max(htr_conf, 0.0), 1.0))
+    # Reranker margin term: a decisive context win adds up to ~0.1 (saturating).
+    margin_term = 0.0
+    if delta_pll is not None and delta_pll > 0.0:
+        margin_term = 0.10 * (1.0 - math.exp(-delta_pll / 2.0))
+    fused = base + edit_term + visual_term + margin_term
+    return round(min(1.0, max(base, fused)), 4)
+
 # Maximum weighted edit distance a candidate may cost to be accepted as a correction.
 _MAX_CANDIDATE_COST = 0.95
+
+# Pass-1 (context-free) OOV resolution thresholds for the 2-pass reranker. A candidate is
+# accepted in Pass 1 only when it is clearly dominant: its weighted edit cost is at most
+# _PASS1_MAX_EDIT_COST and it is either unique or beats the runner-up by _PASS1_MARGIN.
+_PASS1_MAX_EDIT_COST = 0.45
+_PASS1_MARGIN = 0.30
 
 _WORD_RE = re.compile(r"\w+", re.UNICODE)
 _SENTENCE_END_RE = re.compile(r"[.!?…]")
@@ -165,6 +213,10 @@ class _FlatToken:
     normalized: str
     confidence: float
     sentence_start: bool
+    # The current working form used to build context for later passes. It starts equal to
+    # ``literal`` and is replaced in Pass 1 when a high-certainty OOV is resolved, so Pass
+    # 2 scores peers/ambiguous tokens against cleaned (not raw) neighbour context.
+    working: str = ""
 
 
 @dataclass(slots=True)
@@ -178,6 +230,46 @@ class _SlotMeta:
 
 def _nfc(text: str) -> str:
     return unicodedata.normalize("NFC", text)
+
+
+# Legacy Romanian cedilla (U+015F ş / U+0163 ţ and capitals) -> canonical comma-below
+# (U+0219 ș / U+021B ț). This is an encoding fix (TX-11), not a spelling correction: it
+# is applied early for ro-RO / bilingual-en-ro only, is a 1:1 code-point substitution
+# (so per-character offsets are preserved), and emits no span/badge.
+_RO_CEDILLA_CANONICAL = str.maketrans({"ş": "ș", "Ş": "Ș", "ţ": "ț", "Ţ": "Ț"})
+
+
+def _normalize_ro_cedilla(text: str, language: DocumentLanguage) -> str:
+    if language in ("ro-RO", "bilingual-en-ro"):
+        return text.translate(_RO_CEDILLA_CANONICAL)
+    return text
+
+
+def utf16_offset(text: str, py_index: int) -> int:
+    """Convert a Python code-point index into a UTF-16 code-unit offset.
+
+    ``ReconstructedWordSpan.start``/``end`` are UTF-16 code-unit offsets per
+    ``document-extract-v1.schema.json`` (matching Java ``String.length()``, JS
+    ``String.prototype.slice``, and C++ ``std::u16string``). A character outside the
+    Basic Multilingual Plane (e.g. an emoji like ``📖``) is a single Python code point but
+    two UTF-16 code units (a surrogate pair), so a naive ``len()`` offset would be short
+    by one per such character and silently corrupt downstream word highlighting.
+    """
+    return len(text[:py_index].encode("utf-16-le")) // 2
+
+
+def _utf16_prefix(text: str) -> list[int]:
+    """Cumulative UTF-16 code-unit offsets for O(1) code-point -> UTF-16 lookups.
+
+    ``prefix[i]`` is the UTF-16 offset of code-point index ``i``; ``prefix`` has
+    ``len(text) + 1`` entries so the exclusive end of the last character is included.
+    """
+    prefix = [0] * (len(text) + 1)
+    running = 0
+    for i, ch in enumerate(text):
+        running += 2 if ord(ch) > 0xFFFF else 1
+        prefix[i + 1] = running
+    return prefix
 
 
 @lru_cache(maxsize=8)
@@ -366,7 +458,7 @@ def _is_mixed_case(token: str) -> bool:
     ``iPhone``, ``eBay``, ``macOS`` match; plain lowercase, ALL-CAPS, and TitleCase
     (capital only at position 0) do not.
     """
-    return any(ch.isupper() for ch in token[1:])
+    return not token.isupper() and any(ch.isupper() for ch in token[1:])
 
 
 class DyslexiaPostProcessor:
@@ -399,13 +491,16 @@ class DyslexiaPostProcessor:
         batches before committing decisions.
         """
         lexicon = _lexicon_for(language)
-        tokenized = [self._tokens_for_line(line) for line in predictions]
+        tokenized = [self._tokens_for_line(line, language) for line in predictions]
+        # Conservative adjacent split-word merging (``com puter`` -> ``computer``) runs
+        # before reranking/assembly so the merged whole word participates in context.
+        tokenized, merge_spans = self._merge_adjacent_split_words(tokenized, lexicon, language)
 
         decisions: dict[tuple[int, int], _SlotDecision] = {}
         if self._reranker is not None and self._reranker.is_loaded:
             decisions = self._rerank_page(tokenized, lexicon, language)
 
-        return self._assemble(tokenized, lexicon, language, decisions)
+        return self._assemble(tokenized, lexicon, language, decisions, merge_spans)
 
     def _assemble(
         self,
@@ -413,8 +508,10 @@ class DyslexiaPostProcessor:
         lexicon: dict[str, int],
         language: DocumentLanguage,
         decisions: dict[tuple[int, int], _SlotDecision],
+        merge_spans: dict[tuple[int, int], tuple[str, str, float]] | None = None,
     ) -> PostProcessResult:
         """Emit raw/reconstructed text and spans, applying any precomputed slot decisions."""
+        merge_spans = merge_spans or {}
         raw_parts: list[str] = []
         recon_parts: list[str] = []
         spans: list[ReconstructedWordSpan] = []
@@ -440,6 +537,28 @@ class DyslexiaPostProcessor:
                     line_recon_segments.append(sep)
                     cursor += len(sep)
 
+                merge = merge_spans.get((line_idx, tok_idx))
+                if merge is not None:
+                    # A committed adjacent split-word merge (e.g. "com puter" -> "computer").
+                    # raw_text keeps the original spaced pieces; reconstructed shows the
+                    # merged whole word, with a span over the merged token.
+                    raw_literal, merged_word, merge_conf = merge
+                    line_raw_segments.append(raw_literal)
+                    line_recon_segments.append(merged_word)
+                    spans.append(
+                        ReconstructedWordSpan(
+                            start=cursor,
+                            end=cursor + len(merged_word),
+                            literalText=raw_literal,
+                            reconstructedText=merged_word,
+                            confidence=round(merge_conf, 4),
+                            correctionKind="PHONETIC_SPELLING",
+                        )
+                    )
+                    cursor += len(merged_word)
+                    confidences.append(confidence)
+                    continue
+
                 decision = decisions.get((line_idx, tok_idx))
                 if decision is not None:
                     reconstructed, span = self._apply_decision(decision, cursor)
@@ -461,10 +580,18 @@ class DyslexiaPostProcessor:
         raw_text = "".join(raw_parts)
         overall = sum(confidences) / len(confidences) if confidences else 0.0
 
-        # Hard invariant guarantee: every span must be an exact substring slice.
-        # Use an explicit check (not `assert`) so `python -O` cannot strip it.
+        # Spans are accumulated with Python code-point offsets (matching the slicing
+        # cursor); the wire contract requires UTF-16 code-unit offsets. Convert each span
+        # in place via a single cumulative prefix array (O(1) per lookup), then assert the
+        # UTF-16 slice invariant so a surrogate-pair (emoji) regression cannot slip past.
+        prefix = _utf16_prefix(reconstructed_text)
+        encoded = reconstructed_text.encode("utf-16-le")
         for span in spans:
-            if reconstructed_text[span.start : span.end] != span.reconstructedText:
+            cp_start, cp_end = span.start, span.end
+            span.start = prefix[cp_start]
+            span.end = prefix[cp_end]
+            sliced = encoded[span.start * 2 : span.end * 2].decode("utf-16-le")
+            if sliced != span.reconstructedText:
                 raise RuntimeError(
                     f"span offset invariant violated at [{span.start}:{span.end}]"
                 )
@@ -503,12 +630,15 @@ class DyslexiaPostProcessor:
         lexicon: dict[str, int],
         language: DocumentLanguage,
     ) -> dict[tuple[int, int], _SlotDecision]:
-        """Two-pass contextual reconstruction over the whole page.
+        """True two-pass contextual reconstruction over the whole page.
 
-        Pass 1 collects one :class:`SlotCandidateRequest` per eligible token (OOV tokens,
-        or in-vocab tokens with real-word confusable peers that sit in a line with at least
-        two other word tokens). Pass 2 scores every slot with a single reranker call and
-        commits a decision per token, applying the OOV and real-word acceptance guards.
+        Pass 1 resolves unambiguous, high-certainty OOVs (a single dominant lexicon/
+        phonetic hit, or a candidate within ``_PASS1_MAX_EDIT_COST``) without the reranker
+        and rewrites each resolved token's *working* form, so neighbouring OOV noise (e.g.
+        ``hte``, ``sckool``, ``scoala``) no longer poisons the masked-LM context. Pass 2
+        builds left/right context from the Pass-1 cleaned working forms and scores the
+        remaining eligible slots (real-word confusable peers and ambiguous OOVs) in a
+        single batched reranker call before committing a decision per token.
         """
         from ml_core.contextual_reranker import (  # noqa: PLC0415
             MAX_CONTEXT_WORDS,
@@ -537,15 +667,34 @@ class DyslexiaPostProcessor:
                         normalized=literal_nfc.lower(),
                         confidence=confidence,
                         sentence_start=sentence_start,
+                        working=literal_nfc,
                     )
                 )
                 sentence_start = False
                 count += 1
             line_word_counts.append(count)
 
+        decisions: dict[tuple[int, int], _SlotDecision] = {}
+
+        # ---- Pass 1: resolve unambiguous high-certainty OOVs (no reranker) ----
+        pass1_resolved: set[tuple[int, int]] = set()
+        for token in flat:
+            if token.normalized in lexicon:
+                continue
+            decision = self._resolve_high_certainty_oov(token, lexicon, language)
+            if decision is None:
+                continue
+            decisions[(token.line_idx, token.tok_idx)] = decision
+            # Update the working form so Pass-2 context sees the cleaned word, not the OOV.
+            token.working = decision.reconstructed
+            pass1_resolved.add((token.line_idx, token.tok_idx))
+
+        # ---- Pass 2: score peers / ambiguous OOVs against cleaned context ----
         requests: list[SlotCandidateRequest] = []
         slot_meta: dict[int, _SlotMeta] = {}
         for position, token in enumerate(flat):
+            if (token.line_idx, token.tok_idx) in pass1_resolved:
+                continue  # already committed in Pass 1
             in_vocab = token.normalized in lexicon
             candidates = self._slot_candidates(
                 token, in_vocab, line_word_counts[token.line_idx], language
@@ -558,8 +707,9 @@ class DyslexiaPostProcessor:
             requests.append(
                 SlotCandidateRequest(
                     slot_id=slot_id,
-                    left_context=" ".join(token.literal for token in left),
-                    right_context=" ".join(token.literal for token in right),
+                    # Context is built from the Pass-1 cleaned working forms.
+                    left_context=" ".join(neighbour.working for neighbour in left),
+                    right_context=" ".join(neighbour.working for neighbour in right),
                     candidates=[token.normalized, *[c.word for c in candidates]],
                 )
             )
@@ -568,17 +718,83 @@ class DyslexiaPostProcessor:
             )
 
         if not requests:
-            return {}
+            return decisions
 
         scores = self._reranker.score_slots(requests)
 
-        decisions: dict[tuple[int, int], _SlotDecision] = {}
         for slot_id, meta in slot_meta.items():
             slot_scores = scores.get(slot_id, {})
             decision = self._commit_slot(meta, slot_scores, lexicon, language)
             if decision is not None:
                 decisions[(meta.token.line_idx, meta.token.tok_idx)] = decision
+                meta.token.working = decision.reconstructed
         return decisions
+
+    def _resolve_high_certainty_oov(
+        self,
+        token: _FlatToken,
+        lexicon: dict[str, int],
+        language: DocumentLanguage,
+    ) -> _SlotDecision | None:
+        """Pass-1 resolver: accept an OOV correction only when it is unambiguous.
+
+        Accepts when the cheapest structural/phonetic candidate is clearly dominant -- its
+        edit cost is at most :data:`_PASS1_MAX_EDIT_COST`, and either it is the only
+        candidate or it is decisively cheaper than the runner-up (by at least
+        :data:`_PASS1_MARGIN`). This deterministically fixes high-certainty slips such as
+        ``hte -> the`` and ``sckool -> school`` without consulting the reranker, leaving
+        genuinely ambiguous tokens for the context-aware Pass 2.
+        """
+        # Protect digits, mixed case, and very short tokens.
+        if (
+            any(ch.isdigit() for ch in token.literal)
+            or _is_mixed_case(token.literal)
+            or len(token.literal) <= 2
+        ):
+            return None
+        # A TitleCase word not at a sentence start is likely a proper noun: defer.
+        if token.literal.istitle() and not token.sentence_start:
+            return None
+
+        from ml_core.candidate_generator import generate_candidates  # noqa: PLC0415
+
+        options = generate_candidates(
+            token.literal,
+            language=language,
+            confidence=token.confidence,
+            top_k=4,
+            max_cost=1.0,
+            include_real_word_peers=False,
+        )
+        if not options:
+            return None
+        best = options[0]
+        # Accept only a cheap, unambiguous candidate (e.g. ``hte -> the``). Costlier or
+        # near-tied candidates (``sckool`` -> school/scale/skull, ``habbitat`` with no
+        # contextual preference) are deferred to the context-aware Pass 2.
+        if best.edit_cost > _PASS1_MAX_EDIT_COST:
+            return None
+        if len(options) > 1 and options[1].edit_cost - best.edit_cost < _PASS1_MARGIN:
+            return None
+        return self._pass1_decision(token, best.word, language)
+
+    def _pass1_decision(
+        self, token: _FlatToken, word: str, language: DocumentLanguage
+    ) -> _SlotDecision | None:
+        kind = self._pick_kind(token.normalized, word, language)
+        if kind is None:
+            return None
+        reconstructed = self._match_case(token.literal, word)
+        confidence = _fuse_confidence(
+            kind,
+            htr_conf=token.confidence,
+            edit_cost=_candidate_cost(token.normalized, word.lower()),
+        )
+        return _SlotDecision(
+            literal=token.literal,
+            reconstructed=reconstructed,
+            span_fields=(token.literal, reconstructed, confidence, kind),
+        )
 
     def _slot_candidates(
         self,
@@ -697,7 +913,12 @@ class DyslexiaPostProcessor:
         if kind is None:
             return None
         reconstructed = self._match_case(meta.token.literal, best.word)
-        confidence = _CORRECTION_CONFIDENCE.get(kind, 0.75)
+        confidence = _fuse_confidence(
+            kind,
+            htr_conf=meta.token.confidence,
+            edit_cost=best.edit_cost,
+            delta_pll=best_logprob - literal_logprob,
+        )
         return _SlotDecision(
             literal=meta.token.literal,
             reconstructed=reconstructed,
@@ -716,6 +937,8 @@ class DyslexiaPostProcessor:
         token = meta.token
         accepted: str | None = None
         kind: CorrectionKind | None = None
+        accepted_cost = 0.0
+        accepted_delta: float | None = None
         if scored_candidates:
             best, best_combined = scored_candidates[0]
             candidate_kind = self._pick_kind(token.normalized, best.word, language)
@@ -733,10 +956,18 @@ class DyslexiaPostProcessor:
                 if beats_literal and margin_ok:
                     accepted = best.word
                     kind = candidate_kind
+                    accepted_cost = best.edit_cost
+                    if literal_combined is not None:
+                        accepted_delta = best_combined - literal_combined
 
         if accepted is not None and kind is not None:
             reconstructed = self._match_case(token.literal, accepted)
-            confidence = _CORRECTION_CONFIDENCE.get(kind, 0.75)
+            confidence = _fuse_confidence(
+                kind,
+                htr_conf=token.confidence,
+                edit_cost=accepted_cost,
+                delta_pll=accepted_delta,
+            )
             return _SlotDecision(
                 literal=token.literal,
                 reconstructed=reconstructed,
@@ -755,7 +986,9 @@ class DyslexiaPostProcessor:
                 span_fields=(
                     token.literal,
                     reconstructed,
-                    _CORRECTION_CONFIDENCE["PHONETIC_SPELLING"],
+                    _fuse_confidence(
+                        "PHONETIC_SPELLING", htr_conf=token.confidence, edit_cost=0.0
+                    ),
                     "PHONETIC_SPELLING",
                 ),
             )
@@ -768,20 +1001,155 @@ class DyslexiaPostProcessor:
 
     # -- internals ------------------------------------------------------------------
 
+    def _merge_adjacent_split_words(
+        self,
+        tokenized: list[list[tuple[str, float, str]]],
+        lexicon: dict[str, int],
+        language: DocumentLanguage,
+    ) -> tuple[
+        list[list[tuple[str, float, str]]],
+        dict[tuple[int, int], tuple[str, str, float]],
+    ]:
+        """Conservatively merge adjacent split words (``com puter`` -> ``computer``).
+
+        A pair of neighbouring word tokens on the same line is merged only when:
+        - the two tokens are separated by a single plain space (no punctuation between),
+        - at least one half is out-of-vocabulary or short (``<= 3`` chars), so genuine
+          two-word phrases of common words are never glued together,
+        - neither half contains a digit and neither is mixed/camel case,
+        - the concatenation is a reasonably frequent lexicon word
+          (``rank <= _MERGED_WORD_MAX_RANK``), and
+        - the merged word is a strictly better explanation than leaving the split pair:
+          the merged rank beats the better (lower) of the two halves' ranks, treating an
+          OOV half as effectively unranked.
+
+        Returns the rewritten token grid plus a ``{(line, tok): (raw, merged, conf)}`` map
+        of committed merges keyed by the merged token's new position.
+        """
+        new_tokenized: list[list[tuple[str, float, str]]] = []
+        merge_spans: dict[tuple[int, int], tuple[str, str, float]] = {}
+
+        for tokens in tokenized:
+            new_line: list[tuple[str, float, str]] = []
+            i = 0
+            while i < len(tokens):
+                merged = None
+                consumed = 0
+                # Prefer the longest conservative merge (3 then 2 tokens) so fragments
+                # like "bi se rică" collapse to a single "biserică".
+                for span_len in (3, 2):
+                    if i + span_len <= len(tokens):
+                        merged = self._try_merge_window(
+                            tokens[i : i + span_len], lexicon, language
+                        )
+                        if merged is not None:
+                            consumed = span_len
+                            break
+                if merged is not None:
+                    merged_word, raw_literal, conf = merged
+                    new_tok_idx = len(new_line)
+                    new_line.append((merged_word, conf, tokens[i][2]))
+                    merge_spans[(len(new_tokenized), new_tok_idx)] = (
+                        raw_literal,
+                        merged_word,
+                        conf,
+                    )
+                    i += consumed
+                    continue
+                new_line.append(tokens[i])
+                i += 1
+            new_tokenized.append(new_line)
+        return new_tokenized, merge_spans
+
+    def _try_merge_window(
+        self,
+        window: list[tuple[str, float, str]],
+        lexicon: dict[str, int],
+        language: DocumentLanguage,
+    ) -> tuple[str, str, float] | None:
+        """Return (merged_word, raw_literal, confidence) if the token window should merge.
+
+        A window of 2-3 neighbouring word tokens is merged only when every inner boundary
+        is a single plain space, every piece is a plain lowercase/Title word with no
+        digits or mixed case, at least one piece is OOV or short (``<= 3`` chars), the
+        concatenation is a reasonably frequent lexicon word (``rank <=
+        _MERGED_WORD_MAX_RANK``), and that merged rank beats the best-ranked piece (an OOV
+        piece counts as effectively unranked). This keeps genuine multi-word phrases of
+        common words from being glued together.
+        """
+        first = window[0]
+        # Inner boundaries must each be a single space (no punctuation glue).
+        if any(tok[2] != " " for tok in window[1:]):
+            return None
+
+        nfc_pieces = [_nfc(tok[0]) for tok in window]
+        if not all(_WORD_RE.fullmatch(piece) for piece in nfc_pieces):
+            return None
+        joined = "".join(nfc_pieces)
+        if any(ch.isdigit() for ch in joined):
+            return None
+        if any(_is_mixed_case(tok[0]) for tok in window):
+            return None
+        # Do not glue a TitleCase word onto a following TitleCase word (proper-noun run).
+        if (
+            first[0][:1].isupper()
+            and first[0][1:].islower()
+            and any(tok[0][:1].isupper() for tok in window[1:])
+        ):
+            return None
+
+        norms = [piece.lower() for piece in nfc_pieces]
+        merged_norm = "".join(norms)
+        merged_rank = lexicon.get(merged_norm)
+        if merged_rank is None or merged_rank > _MERGE_WORD_MAX_RANK:
+            return None
+
+        ranks = [lexicon.get(norm) for norm in norms]
+        any_oov = any(rank is None for rank in ranks)
+        any_oov_or_short = any(
+            rank is None or len(norm) <= 3 for rank, norm in zip(ranks, norms, strict=True)
+        )
+        if not any_oov_or_short:
+            return None
+        # When every piece is a valid in-vocabulary word, the window might be a genuine
+        # multi-word phrase, so only merge if the single word is a strictly better (lower
+        # rank) explanation than its best constituent. When any piece is OOV, the pieces
+        # are OCR fragments and a valid merged word is sufficient evidence on its own.
+        if not any_oov:
+            best_piece_rank = min(rank for rank in ranks if rank is not None)
+            if merged_rank >= best_piece_rank:
+                return None
+
+        merged_word = self._match_case(first[0], merged_norm)
+        raw_literal = " ".join(tok[0] for tok in window)
+        _ = language
+        # Fuse the (minimum) HTR confidence of the merged pieces; a lower-rank (more
+        # frequent) merged word is treated as a cheaper, more plausible merge.
+        min_htr = min(tok[1] for tok in window)
+        merge_cost = min(_MAX_CANDIDATE_COST, math.log(max(1, merged_rank)) / 12.0)
+        confidence = _fuse_confidence(
+            "PHONETIC_SPELLING", htr_conf=min_htr, edit_cost=merge_cost
+        )
+        return merged_word, raw_literal, confidence
+
     def _tokens_for_line(
-        self, line: LinePrediction
+        self, line: LinePrediction, language: DocumentLanguage = "en-US"
     ) -> list[tuple[str, float, str]]:
         """Return (literal_token, confidence, leading_whitespace) tuples for a line.
 
         The full line is normalized to NFC *before* tokenization so separately tokenized
         combining marks (e.g. ``s`` + ``\\u0326`` + ``coala`` + ``\\u0306``) compose into
-        clean NFC words (``școală``) without duplication. When the recognizer supplied
-        per-token confidences, each resulting word takes the lowest confidence among the
+        clean NFC words (``școală``) without duplication. For Romanian contexts legacy
+        cedilla ``ş/ţ`` (and their capitals) are canonicalized to the comma-below ``ș/ț``
+        early, as a pure encoding normalization (TX-11): it is not a spelling correction,
+        preserves per-character offsets (one code point maps to one), and prevents short
+        lines like ``"şcoală"`` from being flagged ``LOW_CONFIDENCE``. When the recognizer
+        supplied per-token confidences, each word takes the lowest confidence among the
         raw tokens that overlap it; otherwise the shared line confidence is used.
         """
-        text = _nfc(line.text)
+        text = _normalize_ro_cedilla(_nfc(line.text), language)
         if line.tokens:
-            return self._split_with_token_confidence(text, line)
+            return self._split_with_token_confidence(text, line, language)
         return self._split_preserving(text, line.confidence)
 
     @staticmethod
@@ -809,7 +1177,7 @@ class DyslexiaPostProcessor:
 
     @staticmethod
     def _split_with_token_confidence(
-        text: str, line: LinePrediction
+        text: str, line: LinePrediction, language: DocumentLanguage = "en-US"
     ) -> list[tuple[str, float, str]]:
         """Tokenize the NFC line, mapping each word to the recognizer token confidences.
 
@@ -822,7 +1190,7 @@ class DyslexiaPostProcessor:
         char_conf: list[float | None] = [None] * len(text)
         search_from = 0
         for tok in line.tokens:
-            literal = _nfc(tok.text)
+            literal = _normalize_ro_cedilla(_nfc(tok.text), language)
             if not literal:
                 continue
             pos = text.find(literal, search_from)
@@ -887,7 +1255,7 @@ class DyslexiaPostProcessor:
 
         # Low confidence: try a safe correction; if none clears the margin, abstain.
         candidate, kind, cand_conf = self._best_candidate(
-            literal, normalized, in_vocab, lexicon, language
+            literal, normalized, in_vocab, lexicon, language, htr_conf=confidence
         )
 
         if candidate is None and not in_vocab:
@@ -899,7 +1267,9 @@ class DyslexiaPostProcessor:
                     end=start + len(reconstructed),
                     literalText=literal,
                     reconstructedText=reconstructed,
-                    confidence=_CORRECTION_CONFIDENCE["PHONETIC_SPELLING"],
+                    confidence=_fuse_confidence(
+                        "PHONETIC_SPELLING", htr_conf=confidence, edit_cost=0.0
+                    ),
                     correctionKind="PHONETIC_SPELLING",
                 )
                 return reconstructed, span
@@ -987,10 +1357,16 @@ class DyslexiaPostProcessor:
         lexicon: dict[str, int],
         language: DocumentLanguage,
     ) -> tuple[str, ...] | None:
-        """Split a merged English token only when common-word evidence is decisive."""
+        """Split a merged token only when common-word evidence is decisive.
+
+        The dynamic-programming splitter is language-agnostic (it scores paths purely by
+        lexicon frequency rank), so Romanian merges are now eligible too -- the former
+        ``language == "ro-RO"`` short-circuit is removed. The conservative score/margin
+        guards below keep real single words (RO or EN) from being split.
+        """
+        _ = language
         if (
             len(normalized) < 5
-            or language == "ro-RO"
             or normalized in lexicon
         ):
             return None
@@ -1046,6 +1422,7 @@ class DyslexiaPostProcessor:
         in_vocab: bool,
         lexicon: dict[str, int],
         language: DocumentLanguage,
+        htr_conf: float = 1.0,
     ) -> tuple[str | None, CorrectionKind | None, float]:
         """Find the cheapest safe reconstruction candidate for the fast (rule-only) path.
 
@@ -1054,6 +1431,8 @@ class DyslexiaPostProcessor:
         whole 20k lexicon while selecting the identical candidate (lowest cost, then lowest
         frequency rank). Returns (candidate_or_None, correctionKind_or_None, confidence);
         the candidate is None when the token is already valid or nothing clears the margin.
+        The returned confidence fuses the token's HTR confidence and the candidate edit
+        cost (no reranker margin on this path).
         """
         if in_vocab:
             # Valid word: never substitute without disambiguating context (abstain).
@@ -1078,7 +1457,7 @@ class DyslexiaPostProcessor:
         kind = self._pick_kind(normalized, best.word, language)
         if kind is None:
             return None, None, 0.0
-        confidence = _CORRECTION_CONFIDENCE.get(kind, 0.75)
+        confidence = _fuse_confidence(kind, htr_conf=htr_conf, edit_cost=best.edit_cost)
         return best.word, kind, confidence
 
     def _pick_kind(
@@ -1120,4 +1499,5 @@ __all__ = [
     "nfc",
     "phonetic_bridges",
     "strip_diacritics",
+    "utf16_offset",
 ]

@@ -82,7 +82,11 @@ def health(
     )
 
 
-@app.post("/ml/v1/handwriting/recognize", response_model=DocumentExtractResponse)
+@app.post(
+    "/ml/v1/handwriting/recognize",
+    response_model=DocumentExtractResponse,
+    response_model_exclude_none=True,
+)
 async def recognize(
     request: Request,
     file: UploadFile,
@@ -104,7 +108,7 @@ async def recognize(
     declared_length = request.headers.get("content-length")
     if declared_length is not None:
         try:
-            if int(declared_length) > settings.MAX_UPLOAD_BYTES:
+            if int(declared_length) > settings.MAX_UPLOAD_BYTES + _MULTIPART_OVERHEAD_BYTES:
                 raise HTTPException(
                     status_code=413,
                     detail=f"Upload exceeds {settings.MAX_UPLOAD_BYTES} bytes.",

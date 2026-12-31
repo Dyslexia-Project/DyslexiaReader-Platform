@@ -20,6 +20,8 @@ import org.springframework.web.server.ResponseStatusException;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
+import java.awt.geom.AffineTransform;
+import java.awt.image.AffineTransformOp;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -38,6 +40,7 @@ import java.util.Optional;
 public class DocumentExtractionService {
     private static final String PAGE_SEPARATOR = "\n\n";
     private static final int MAX_SCANNED_OCR_PAGES_PER_REQUEST = 20;
+    private static final long MAX_IMAGE_PIXELS = 25_000_000L;
     private static final Map<String, String> LANGUAGES = Map.of(
             "en-US", "en-US", "en-GB", "en-GB", "ro-RO", "ro-RO", "bilingual-en-ro", "bilingual-en-ro");
     private static final Map<String, String> MODELS = Map.of(
@@ -50,7 +53,7 @@ public class DocumentExtractionService {
     @Autowired
     public DocumentExtractionService(HandwritingOcrClient ocrClient,
             @Value("${app.documents.max-pages:80}") int maxPages,
-            @Value("${app.documents.pdf-render-dpi:120}") float renderDpi) {
+            @Value("${app.documents.pdf-render-dpi:200}") float renderDpi) {
         this.ocrClient = ocrClient;
         this.maxPages = maxPages;
         this.renderDpi = renderDpi;
@@ -128,8 +131,9 @@ public class DocumentExtractionService {
                     BufferedImage pageImage = renderer.renderImageWithDPI(i, renderDpi, ImageType.RGB);
                     byte[] png = toPng(pageImage);
                     Optional<HandwritingOcrClient.OcrResult> result;
+                    QuotaEnforcementService.Reservation res = null;
                     if (ocrClient.isAvailable()) {
-                        QuotaEnforcementService.Reservation res = (quotaService != null && caller != null)
+                        res = (quotaService != null && caller != null)
                                 ? quotaService.reserveOrThrow(caller, QuotaEnforcementService.ResourceType.OCR_PAGES, 1)
                                 : null;
                         if (res != null) {
@@ -158,13 +162,18 @@ public class DocumentExtractionService {
                                     span.reconstructedText(), span.confidence(), span.correctionKind()));
                         }
                     } else {
+                        if (quotaService != null && res != null) {
+                            reservations.remove(res);
+                            quotaService.rollbackReservation(res);
+                        }
                         fallbackUsed = true;
                         confidence = 0.0;
                         rawText = "";
                     }
                 }
                 digitalPageFlags.add(isDigital);
-                pages.add(new DocumentExtractionResponse.ExtractedPage(i + 1, text, confidence));
+                pages.add(new DocumentExtractionResponse.ExtractedPage(i + 1, text,
+                        rawText.equals(text) ? null : rawText, confidence));
                 rawPages.add(rawText);
                 reconstructedPages.add(text);
             }
@@ -243,11 +252,19 @@ public class DocumentExtractionService {
             throw badRequest("Image sourceType must be HANDWRITTEN_IMAGE or PRINTED_IMAGE");
 
         byte[] payloadForOcr;
+        String mediaType;
+        String filename;
         if (isWebp(bytes)) {
+            enforceWebpPixelBound(bytes);
             payloadForOcr = bytes;
+            mediaType = "image/webp";
+            filename = "scanned-page.webp";
         } else {
             BufferedImage image = readBoundedImage(bytes);
+            image = applyExifOrientation(image, exifOrientation(bytes));
             payloadForOcr = toPng(image);
+            mediaType = "image/png";
+            filename = "scanned-page.png";
         }
 
         if (!ocrClient.isAvailable()) {
@@ -259,7 +276,7 @@ public class DocumentExtractionService {
                 : null;
         Optional<HandwritingOcrClient.OcrResult> result;
         try {
-            result = ocrClient.recognizePng(payloadForOcr, model, language, imageSourceType);
+            result = ocrClient.recognizeImage(payloadForOcr, model, language, imageSourceType, mediaType, filename);
             if (result.isPresent()) {
                 validateOcrResult(result.get());
             }
@@ -287,9 +304,12 @@ public class DocumentExtractionService {
             quotaService.commitUsageEvent(reservation);
         }
         HandwritingOcrClient.OcrResult recognized = result.get();
+        String imageRaw = recognized.rawText();
+        String imageText = recognized.reconstructedText();
         return new DocumentExtractionResponse(1, imageSourceType, recognized.extractionEngine(), language, 1,
-                recognized.rawText(), recognized.reconstructedText(), recognized.confidence(),
-                List.of(new DocumentExtractionResponse.ExtractedPage(1, recognized.reconstructedText(),
+                imageRaw, imageText, recognized.confidence(),
+                List.of(new DocumentExtractionResponse.ExtractedPage(1, imageText,
+                        imageRaw != null && !imageRaw.equals(imageText) ? imageRaw : null,
                         recognized.confidence())), recognized.wordSpans());
     }
 
@@ -310,7 +330,7 @@ public class DocumentExtractionService {
                 int width = reader.getWidth(0);
                 int height = reader.getHeight(0);
                 if (width < 1 || height < 1 || width > 10_000 || height > 10_000
-                        || (long) width * height > 25_000_000L)
+                        || (long) width * height > MAX_IMAGE_PIXELS)
                     throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE,
                             "Image exceeds the safe dimensions limit");
                 return reader.read(0);
@@ -318,6 +338,205 @@ public class DocumentExtractionService {
                 reader.dispose();
             }
         }
+    }
+
+    /**
+     * Enforces the same {@link #MAX_IMAGE_PIXELS} cap on WebP images that {@link #readBoundedImage}
+     * applies to other formats, by parsing the RIFF/WebP header dimensions without decoding pixels.
+     * WebP bytes are forwarded as-is to the ML service, so this is the only Java-side pixel guard.
+     */
+    private static void enforceWebpPixelBound(byte[] bytes) {
+        long[] wh = webpDimensions(bytes);
+        if (wh == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Uploaded WebP image has a malformed or unsupported header");
+        }
+        long width = wh[0];
+        long height = wh[1];
+        if (width < 1 || height < 1 || width > 10_000 || height > 10_000
+                || width * height > MAX_IMAGE_PIXELS) {
+            throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE,
+                    "Image exceeds the safe dimensions limit");
+        }
+    }
+
+    /**
+     * Reads width/height from a RIFF/WebP header, supporting {@code VP8 } (lossy),
+     * {@code VP8L} (lossless), and {@code VP8X} (extended) chunks. Returns {@code null} on any
+     * malformed or unsupported layout so callers can reject the upload.
+     */
+    private static long[] webpDimensions(byte[] b) {
+        if (!isWebp(b) || b.length < 20) return null;
+        String chunk = new String(b, 12, 4, StandardCharsets.US_ASCII);
+        try {
+            switch (chunk) {
+                case "VP8 " -> {
+                    // Lossy VP8 bitstream (RFC 6386 §9.1): 3-byte uncompressed frame tag at
+                    // bytes 20..22 (bit 0 == 0 indicates keyframe), 3-byte start code 0x9d 0x01 0x2a
+                    // at bytes 23..25, then little-endian 14-bit width (26..27) and height (28..29).
+                    if (b.length < 30) return null;
+                    if ((b[20] & 0x01) != 0) return null;
+                    int base = 23;
+                    if ((b[base] & 0xFF) != 0x9d || (b[base + 1] & 0xFF) != 0x01 || (b[base + 2] & 0xFF) != 0x2a) {
+                        return null;
+                    }
+                    int w = ((b[base + 3] & 0xFF) | ((b[base + 4] & 0xFF) << 8)) & 0x3FFF;
+                    int h = ((b[base + 5] & 0xFF) | ((b[base + 6] & 0xFF) << 8)) & 0x3FFF;
+                    return new long[] {w, h};
+                }
+                case "VP8L" -> {
+                    // Lossless: signature byte 0x2f, then 14-bit (w-1) and 14-bit (h-1).
+                    if (b.length < 25) return null;
+                    if ((b[20] & 0xFF) != 0x2f) return null;
+                    int bits = (b[21] & 0xFF)
+                            | ((b[22] & 0xFF) << 8)
+                            | ((b[23] & 0xFF) << 16)
+                            | ((b[24] & 0xFF) << 24);
+                    int w = (bits & 0x3FFF) + 1;
+                    int h = ((bits >> 14) & 0x3FFF) + 1;
+                    return new long[] {w, h};
+                }
+                case "VP8X" -> {
+                    // Extended: 1 flags byte, 3 reserved bytes, then 24-bit (w-1) and 24-bit (h-1).
+                    if (b.length < 30) return null;
+                    int base = 24;
+                    int w = ((b[base] & 0xFF) | ((b[base + 1] & 0xFF) << 8) | ((b[base + 2] & 0xFF) << 16)) + 1;
+                    int h = ((b[base + 3] & 0xFF) | ((b[base + 4] & 0xFF) << 8) | ((b[base + 5] & 0xFF) << 16)) + 1;
+                    return new long[] {w, h};
+                }
+                default -> {
+                    return null;
+                }
+            }
+        } catch (RuntimeException ex) {
+            return null;
+        }
+    }
+
+    /**
+     * Reads the JPEG EXIF {@code Orientation} tag (APP1 {@code Exif\0\0}, TIFF IFD0 tag 0x0112),
+     * handling both {@code MM} (big-endian) and {@code II} (little-endian) byte orders. Returns the
+     * orientation in [1..8], defaulting to {@code 1} on non-JPEG input or malformed EXIF so callers
+     * never rotate when the value is uncertain.
+     */
+    static int exifOrientation(byte[] b) {
+        if (b == null || b.length < 4) return 1;
+        if ((b[0] & 0xFF) != 0xFF || (b[1] & 0xFF) != 0xD8) return 1; // not a JPEG SOI
+        int offset = 2;
+        while (offset + 4 <= b.length) {
+            if ((b[offset] & 0xFF) != 0xFF) return 1; // expected a marker
+            int marker = b[offset + 1] & 0xFF;
+            if (marker == 0xD9 || marker == 0xDA) return 1; // EOI or start of scan: no EXIF
+            int segLength = ((b[offset + 2] & 0xFF) << 8) | (b[offset + 3] & 0xFF);
+            if (segLength < 2) return 1;
+            int segStart = offset + 4;
+            int segEnd = offset + 2 + segLength;
+            if (segEnd > b.length) return 1;
+            if (marker == 0xE1 && segStart + 6 <= b.length
+                    && b[segStart] == 'E' && b[segStart + 1] == 'x' && b[segStart + 2] == 'i'
+                    && b[segStart + 3] == 'f' && b[segStart + 4] == 0 && b[segStart + 5] == 0) {
+                return readExifOrientation(b, segStart + 6, segEnd);
+            }
+            offset = segEnd;
+        }
+        return 1;
+    }
+
+    private static int readExifOrientation(byte[] b, int tiffStart, int limit) {
+        if (tiffStart + 8 > limit) return 1;
+        boolean bigEndian;
+        if (b[tiffStart] == 'M' && b[tiffStart + 1] == 'M') {
+            bigEndian = true;
+        } else if (b[tiffStart] == 'I' && b[tiffStart + 1] == 'I') {
+            bigEndian = false;
+        } else {
+            return 1;
+        }
+        long ifdOffset = readUInt(b, tiffStart + 4, 4, bigEndian);
+        long ifdStart = tiffStart + ifdOffset;
+        if (ifdStart + 2 > limit) return 1;
+        long entryCount = readUInt(b, (int) ifdStart, 2, bigEndian);
+        long entriesBase = ifdStart + 2;
+        for (long i = 0; i < entryCount; i++) {
+            long entry = entriesBase + i * 12L;
+            if (entry + 12 > limit) return 1;
+            int tag = (int) readUInt(b, (int) entry, 2, bigEndian);
+            if (tag == 0x0112) {
+                int type = (int) readUInt(b, (int) entry + 2, 2, bigEndian);
+                // SHORT (type 3) value is stored in the first 2 bytes of the value field.
+                int valueOffset = (int) entry + 8;
+                int size = (type == 3) ? 2 : 4;
+                if (valueOffset + size > limit) return 1;
+                int value = (int) readUInt(b, valueOffset, size, bigEndian);
+                return (value >= 1 && value <= 8) ? value : 1;
+            }
+        }
+        return 1;
+    }
+
+    private static long readUInt(byte[] b, int offset, int length, boolean bigEndian) {
+        long value = 0;
+        for (int i = 0; i < length; i++) {
+            int shift = bigEndian ? (length - 1 - i) : i;
+            value |= (long) (b[offset + i] & 0xFF) << (8 * shift);
+        }
+        return value;
+    }
+
+    /**
+     * Applies the EXIF {@code Orientation} transform (values 2..8) to a decoded image so that
+     * portrait phone photos reach the ML service upright. Orientation {@code 1} returns the input
+     * unchanged.
+     */
+    static BufferedImage applyExifOrientation(BufferedImage image, int orientation) {
+        if (image == null || orientation <= 1 || orientation > 8) return image;
+        int w = image.getWidth();
+        int h = image.getHeight();
+        AffineTransform t = new AffineTransform();
+        boolean swapDims = orientation >= 5;
+        switch (orientation) {
+            case 2 -> { // mirror horizontal
+                t.scale(-1, 1);
+                t.translate(-w, 0);
+            }
+            case 3 -> { // rotate 180
+                t.translate(w, h);
+                t.rotate(Math.PI);
+            }
+            case 4 -> { // mirror vertical
+                t.scale(1, -1);
+                t.translate(0, -h);
+            }
+            case 5 -> { // mirror horizontal then rotate 90 CW
+                t.rotate(Math.PI / 2);
+                t.scale(1, -1);
+            }
+            case 6 -> { // rotate 90 CW
+                t.translate(h, 0);
+                t.rotate(Math.PI / 2);
+            }
+            case 7 -> { // mirror horizontal then rotate 90 CCW
+                t.scale(-1, 1);
+                t.translate(-h, 0);
+                t.translate(0, w);
+                t.rotate(-Math.PI / 2);
+            }
+            case 8 -> { // rotate 90 CCW
+                t.translate(0, w);
+                t.rotate(-Math.PI / 2);
+            }
+            default -> {
+                return image;
+            }
+        }
+        int outW = swapDims ? h : w;
+        int outH = swapDims ? w : h;
+        int outType = image.getType() == BufferedImage.TYPE_CUSTOM
+                ? BufferedImage.TYPE_INT_RGB : image.getType();
+        BufferedImage dst = new BufferedImage(outW, outH, outType);
+        AffineTransformOp op = new AffineTransformOp(t, AffineTransformOp.TYPE_BILINEAR);
+        op.filter(image, dst);
+        return dst;
     }
 
     private DocumentExtractionResponse oneLogicalPage(String sourceType, String engine,
@@ -336,14 +555,14 @@ public class DocumentExtractionService {
 
     private static int reconstructedLength(List<String> previousPages) {
         return previousPages.stream().mapToInt(String::length).sum()
-                + Math.max(0, previousPages.size() - 1) * PAGE_SEPARATOR.length();
+                + previousPages.size() * PAGE_SEPARATOR.length();
     }
 
     private static void validateOcrResult(HandwritingOcrClient.OcrResult result) {
         if (result.rawText() == null || result.reconstructedText() == null || result.wordSpans() == null
                 || !Double.isFinite(result.confidence())
                 || result.confidence() < 0 || result.confidence() > 1
-                || !List.of("trocr-onnx", "crnn-bilstm-ctc", "tesseract-printed", "mock-fallback")
+                || !List.of("trocr-onnx", "crnn-bilstm-ctc", "ppocrv6-onnx", "tesseract-printed", "mock-fallback")
                         .contains(result.extractionEngine()))
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
                     "OCR service returned a response outside the document extraction contract");

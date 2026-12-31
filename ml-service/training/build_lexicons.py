@@ -72,7 +72,8 @@ _MUST_INCLUDE: dict[str, tuple[str, ...]] = {
     ),
     "ro": (
         "biserică", "credincioșilor", "tâmplă", "noapte", "ouă",
-        "fată", "față", "fata", "școală", "în", "și", "să",
+        "fată", "față", "fata", "școală", "școala", "în", "și", "să",
+        "română", "românească", "carte", "cartea",
     ),
 }
 
@@ -148,15 +149,9 @@ def _build(lang: str, path: Path, wordfreq_lang: str) -> None:
     # so the post-processor's diacritic-restoration path still fires. Collect the ASCII
     # projection of every accented word so we can reject its bare twin.
     accented_ascii: set[str] = set()
-    # Diacritic-stripped forms of the curated words. A NEW accented word that collapses
-    # onto one of these (e.g. ``școala``/``scoală`` both strip to ``scoala`` like curated
-    # ``școală``) is dropped, so diacritic restoration stays deterministic toward the
-    # curated target instead of a cheaper one-diacritic neighbour.
-    curated_stripped: set[str] = set()
     if lang == "ro":
         for word in existing_words:
             stripped = _ro_strip(word)
-            curated_stripped.add(stripped)
             if stripped != word:
                 accented_ascii.add(stripped)
 
@@ -177,13 +172,12 @@ def _build(lang: str, path: Path, wordfreq_lang: str) -> None:
         if canon in existing_words or canon in appended:
             return
         # Drop a bare-ASCII Romanian word that is the diacritic-stripped twin of an
-        # accented word (e.g. ``scoala`` alongside ``școală``), unless forced.
+        # accented word (e.g. ``scoala`` alongside ``școală``), unless forced. This keeps
+        # bare-ASCII NON-words out so the post-processor's diacritic-restoration path
+        # still fires on them. Genuine accented inflections (``școala``, ``română``,
+        # ``cartea``) are never dropped here, even when they strip to a curated word's
+        # ASCII form -- the contextual reranker disambiguates them in sentence context.
         if not force and lang == "ro" and canon == _ro_strip(canon) and canon in accented_ascii:
-            return
-        # Drop a NEW accented word that collapses onto a curated word's stripped form,
-        # so restoration of a curated test fixture is not out-competed by a cheaper
-        # one-diacritic neighbour (``școala``/``romană`` vs curated ``școală``/``română``).
-        if not force and lang == "ro" and _ro_strip(canon) in curated_stripped:
             return
         _reserve_accent(canon)
         appended.add(canon)

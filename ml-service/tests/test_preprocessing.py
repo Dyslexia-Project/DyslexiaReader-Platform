@@ -31,6 +31,28 @@ def _three_lines() -> np.ndarray:
     return page
 
 
+def test_decode_rejects_pixel_bomb_before_conversion():
+    # A page above the 25 MP cap must be rejected up front (before RGB/NumPy conversion)
+    # so remove_shadows() cannot be driven into a ~1 GB allocation.
+    from ml_core.preprocessing import MAX_IMAGE_PIXELS
+
+    oversized = Image.new("RGB", (6000, 5000), (255, 255, 255))  # 30 MP > 25 MP cap
+    assert oversized.size[0] * oversized.size[1] > MAX_IMAGE_PIXELS
+    stream = BytesIO()
+    oversized.save(stream, format="PNG")
+    with pytest.raises(ValueError, match="exceeds"):
+        decode_image(stream.getvalue())
+
+
+def test_decode_accepts_image_at_the_pixel_cap():
+    # Exactly at the cap is allowed (5000 * 5000 = 25 MP).
+    sized = Image.new("RGB", (5000, 5000), (200, 200, 200))
+    stream = BytesIO()
+    sized.save(stream, format="PNG")
+    image = decode_image(stream.getvalue())
+    assert image.shape == (5000, 5000, 3)
+
+
 def test_decode_applies_exif_orientation_and_returns_bgr(tmp_path, monkeypatch):
     source = Image.new("RGB", (20, 10), (200, 80, 30))
     exif = source.getexif()
@@ -139,9 +161,23 @@ def test_preprocess_orders_separate_lines_and_ignores_a_speckle():
         assert np.median(crop.image) > 160
 
 
-def test_single_line_and_blank_pages_fall_back_to_full_image():
+def test_single_text_line_produces_a_tight_crop_not_full_page():
+    # A Desktop Handwriting Snip of one handwritten line must keep its tight bbox
+    # instead of being discarded for the full uncropped page (previously `len(bands) < 2`
+    # threw away single-line crops and fed tall whitespace margins into the recognizer).
     sample = _three_lines()[:70]
-    for image in (sample, np.full_like(sample, 255), np.full((1, 1), 255, np.uint8)):
+    crops = segment_lines(sample)
+    assert len(crops) == 1
+    x, y, width, height = crops[0].bbox
+    # The crop is a genuine sub-region of the page, not the full (0, 0, W, H) fallback.
+    assert (x, y, width, height) != (0, 0, sample.shape[1], sample.shape[0])
+    assert height < sample.shape[0]
+    assert crops[0].image is not sample
+
+
+def test_blank_pages_fall_back_to_full_image():
+    sample = _three_lines()[:70]
+    for image in (np.full_like(sample, 255), np.full((1, 1), 255, np.uint8)):
         crops = segment_lines(image)
         assert len(crops) == 1
         assert crops[0].bbox == (0, 0, image.shape[1], image.shape[0])
@@ -154,8 +190,8 @@ def test_continuous_vertical_stroke_is_not_split_into_multiple_crops():
 
     crops = segment_lines(page)
 
+    # A single continuous stroke is one band: it must not be split into multiple crops.
     assert len(crops) == 1
-    assert crops[0].bbox == (0, 0, page.shape[1], page.shape[0])
 
 
 def test_merged_two_line_band_splits_across_thin_connecting_stroke():
