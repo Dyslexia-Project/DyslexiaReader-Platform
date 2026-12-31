@@ -366,7 +366,7 @@ def _is_mixed_case(token: str) -> bool:
     ``iPhone``, ``eBay``, ``macOS`` match; plain lowercase, ALL-CAPS, and TitleCase
     (capital only at position 0) do not.
     """
-    return any(ch.isupper() for ch in token[1:])
+    return not token.isupper() and any(ch.isupper() for ch in token[1:])
 
 
 class DyslexiaPostProcessor:
