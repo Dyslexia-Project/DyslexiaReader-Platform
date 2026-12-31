@@ -128,8 +128,9 @@ public class DocumentExtractionService {
                     BufferedImage pageImage = renderer.renderImageWithDPI(i, renderDpi, ImageType.RGB);
                     byte[] png = toPng(pageImage);
                     Optional<HandwritingOcrClient.OcrResult> result;
+                    QuotaEnforcementService.Reservation res = null;
                     if (ocrClient.isAvailable()) {
-                        QuotaEnforcementService.Reservation res = (quotaService != null && caller != null)
+                        res = (quotaService != null && caller != null)
                                 ? quotaService.reserveOrThrow(caller, QuotaEnforcementService.ResourceType.OCR_PAGES, 1)
                                 : null;
                         if (res != null) {
@@ -158,6 +159,10 @@ public class DocumentExtractionService {
                                     span.reconstructedText(), span.confidence(), span.correctionKind()));
                         }
                     } else {
+                        if (quotaService != null && res != null) {
+                            reservations.remove(res);
+                            quotaService.rollbackReservation(res);
+                        }
                         fallbackUsed = true;
                         confidence = 0.0;
                         rawText = "";
@@ -336,7 +341,7 @@ public class DocumentExtractionService {
 
     private static int reconstructedLength(List<String> previousPages) {
         return previousPages.stream().mapToInt(String::length).sum()
-                + Math.max(0, previousPages.size() - 1) * PAGE_SEPARATOR.length();
+                + previousPages.size() * PAGE_SEPARATOR.length();
     }
 
     private static void validateOcrResult(HandwritingOcrClient.OcrResult result) {

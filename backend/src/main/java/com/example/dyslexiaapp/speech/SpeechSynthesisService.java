@@ -140,7 +140,7 @@ public class SpeechSynthesisService {
         }
 
         double resolvedSpeed = (request.speed() != null) ? request.speed() : 1.0;
-        if (resolvedSpeed < 0.25 || resolvedSpeed > 4.0) {
+        if (!Double.isFinite(resolvedSpeed) || resolvedSpeed < 0.25 || resolvedSpeed > 4.0) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Speed must be between 0.25 and 4.0");
         }
 

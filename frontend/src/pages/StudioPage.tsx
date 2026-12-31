@@ -161,6 +161,7 @@ export function StudioPage() {
     setPageJumpError('');
     setSelectedFile(file);
     setProcessedFile(file);
+    setLocalTextPreview(null);
     setResult(null);
     setIsMockResult(false);
     setSpanDecisions({});

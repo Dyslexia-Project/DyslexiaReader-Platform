@@ -1,5 +1,6 @@
 package com.example.dyslexiaapp.document;
 
+import com.example.dyslexiaapp.quota.QuotaEnforcementService;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
@@ -12,8 +13,17 @@ import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class DocumentExtractionServiceTest {
     private DocumentExtractionService service;
@@ -159,5 +169,88 @@ class DocumentExtractionServiceTest {
         cs.newLineAtOffset(x, y);
         cs.showText(text);
         cs.endText();
+    }
+
+    @Test
+    void multiPageScannedPdfWordSpansAccountForPageSeparators() throws Exception {
+        byte[] pdfBytes;
+        try (PDDocument pdf = new PDDocument(); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            pdf.addPage(new PDPage(new PDRectangle(72, 72)));
+            pdf.addPage(new PDPage(new PDRectangle(72, 72)));
+            pdf.save(output);
+            pdfBytes = output.toByteArray();
+        }
+
+        AtomicInteger pageCall = new AtomicInteger();
+        HandwritingOcrClient multiPageOcr = new HandwritingOcrClient() {
+            @Override
+            public boolean isAvailable() {
+                return true;
+            }
+
+            @Override
+            public Optional<OcrResult> recognizePng(byte[] pngBytes, String model, String language, String sourceType) {
+                if (pageCall.getAndIncrement() == 0) {
+                    return Optional.of(new OcrResult(
+                            "dird",
+                            "bird",
+                            0.95,
+                            "trocr-onnx",
+                            List.of(new DocumentExtractionResponse.ReconstructedWordSpan(
+                                    0, 4, "dird", "bird", 0.95, "MIRROR_REVERSAL"))));
+                }
+                return Optional.of(new OcrResult(
+                        "hte",
+                        "the",
+                        0.92,
+                        "trocr-onnx",
+                        List.of(new DocumentExtractionResponse.ReconstructedWordSpan(
+                                0, 3, "hte", "the", 0.92, "TRANSPOSITION"))));
+            }
+        };
+        DocumentExtractionService ocrService = new DocumentExtractionService(multiPageOcr, 80, 120f);
+
+        DocumentExtractionResponse result = ocrService.extract(pdfBytes,
+                DocumentExtractionResponse.Format.PDF, "en-US", "trocr", "HANDWRITTEN_IMAGE");
+
+        assertThat(result.reconstructedText()).isEqualTo("bird\n\nthe");
+        assertThat(result.wordSpans()).hasSize(2);
+        for (DocumentExtractionResponse.ReconstructedWordSpan span : result.wordSpans()) {
+            assertThat(result.reconstructedText().substring(span.start(), span.end()))
+                    .isEqualTo(span.reconstructedText());
+        }
+    }
+
+    @Test
+    void scannedPdfRollsBackQuotaWhenOcrReturnsEmpty() throws Exception {
+        byte[] pdfBytes;
+        try (PDDocument pdf = new PDDocument(); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            pdf.addPage(new PDPage(new PDRectangle(72, 72)));
+            pdf.save(output);
+            pdfBytes = output.toByteArray();
+        }
+
+        HandwritingOcrClient emptyOcr = new HandwritingOcrClient() {
+            @Override public boolean isAvailable() { return true; }
+            @Override public Optional<OcrResult> recognizePng(byte[] pngBytes, String model, String language, String sourceType) {
+                return Optional.empty();
+            }
+        };
+        QuotaEnforcementService quotaService = mock(QuotaEnforcementService.class);
+        QuotaEnforcementService.CallerScope caller =
+                new QuotaEnforcementService.CallerScope(null, "anon:test", false);
+        QuotaEnforcementService.Reservation reservation = new QuotaEnforcementService.Reservation(
+                caller, QuotaEnforcementService.ResourceType.OCR_PAGES, "2026-12", 1, true);
+        when(quotaService.reserveOrThrow(caller, QuotaEnforcementService.ResourceType.OCR_PAGES, 1))
+                .thenReturn(reservation);
+
+        DocumentExtractionService ocrService = new DocumentExtractionService(emptyOcr, 80, 120f);
+        DocumentExtractionResponse result = ocrService.extract(pdfBytes,
+                DocumentExtractionResponse.Format.PDF, "en-US", "trocr", "HANDWRITTEN_IMAGE",
+                quotaService, caller);
+
+        assertThat(result.extractionEngine()).isEqualTo("mock-fallback");
+        verify(quotaService).rollbackReservation(reservation);
+        verify(quotaService, never()).commitUsageEvent(any());
     }
 }

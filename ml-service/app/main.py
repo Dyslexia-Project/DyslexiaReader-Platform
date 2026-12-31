@@ -104,7 +104,7 @@ async def recognize(
     declared_length = request.headers.get("content-length")
     if declared_length is not None:
         try:
-            if int(declared_length) > settings.MAX_UPLOAD_BYTES:
+            if int(declared_length) > settings.MAX_UPLOAD_BYTES + _MULTIPART_OVERHEAD_BYTES:
                 raise HTTPException(
                     status_code=413,
                     detail=f"Upload exceeds {settings.MAX_UPLOAD_BYTES} bytes.",

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ProfileEditor } from '../components/ProfileEditor';
 import { useAuth } from '../context/AuthContext';
@@ -133,21 +133,30 @@ export function PlaygroundPage() {
   const previewRef = useRef<HTMLDivElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const markTimersRef = useRef<number[]>([]);
+  const playbackRequestIdRef = useRef<number>(0);
+  const ttsAbortRef = useRef<AbortController | null>(null);
+  const studySnapshotRef = useRef({ profile, syllableSplit });
+  useEffect(() => {
+    studySnapshotRef.current = { profile, syllableSplit };
+  }, [profile, syllableSplit]);
 
-  const updateStudyMetrics = (
+  const updateStudyMetrics = useCallback((
     updater: (prev: UsabilityStudyMetrics) => UsabilityStudyMetrics,
   ) => {
     setStudyMetrics((prev) => {
       const next = updater({
         ...prev,
-        activeProfileSnapshot: { ...profile, syllableSplit },
+        activeProfileSnapshot: {
+          ...studySnapshotRef.current.profile,
+          syllableSplit: studySnapshotRef.current.syllableSplit,
+        },
       });
       persistStudyMetrics(next);
       return next;
     });
-  };
+  }, []);
 
-  const recordTtsPlaybackFinished = () => {
+  const recordTtsPlaybackFinished = useCallback(() => {
     const startedAt = playbackStartedAtMsRef.current;
     playbackStartedAtMsRef.current = null;
     if (startedAt === null) return;
@@ -162,7 +171,7 @@ export function PlaygroundPage() {
         estimatedEffectiveWpm: wpm,
       };
     });
-  };
+  }, [updateStudyMetrics]);
 
   const handleToggleSyllableSplit = (nextValue: boolean) => {
     setSyllableSplit(nextValue);
@@ -171,7 +180,7 @@ export function PlaygroundPage() {
         ? {
             ...prev,
             syllableSplitToggles: prev.syllableSplitToggles + 1,
-            activeProfileSnapshot: { ...profile, syllableSplit: nextValue },
+            activeProfileSnapshot: { ...studySnapshotRef.current.profile, syllableSplit: nextValue },
           }
         : prev,
     );
@@ -199,7 +208,12 @@ export function PlaygroundPage() {
     window.speechSynthesis.speak(utterance);
   };
 
-  const clearPlayback = () => {
+  const clearPlayback = useCallback(() => {
+    playbackRequestIdRef.current += 1;
+    if (ttsAbortRef.current) {
+      ttsAbortRef.current.abort();
+      ttsAbortRef.current = null;
+    }
     recordTtsPlaybackFinished();
     if ('speechSynthesis' in window) {
       window.speechSynthesis.cancel();
@@ -215,7 +229,7 @@ export function PlaygroundPage() {
     markTimersRef.current = [];
     setIsPlaying(false);
     setActiveWordIndex(null);
-  };
+  }, [recordTtsPlaybackFinished]);
 
   // Clear one-time router import state after consumption so page refresh keeps user edits
   useEffect(() => {
@@ -284,7 +298,7 @@ export function PlaygroundPage() {
       active = false;
       clearPlayback();
     };
-  }, []);
+  }, [clearPlayback]);
 
   const handleMouseMove = (e: MouseEvent<HTMLDivElement>) => {
     if (!profile.aids.readingRuler || !previewRef.current) return;
@@ -320,6 +334,11 @@ export function PlaygroundPage() {
     setStatusMessage('Synthesizing speech...');
     setIsPlaying(true);
 
+    const requestId = ++playbackRequestIdRef.current;
+    ttsAbortRef.current?.abort();
+    const abortController = new AbortController();
+    ttsAbortRef.current = abortController;
+
     const { words } = segmentText(sampleText);
     const isReplay = lastSpokenTextRef.current === sampleText.trim();
     lastSpokenTextRef.current = sampleText.trim();
@@ -345,7 +364,12 @@ export function PlaygroundPage() {
           speed: 1.0,
           language: 'en-US',
         }),
+        signal: abortController.signal,
       });
+
+      if (requestId !== playbackRequestIdRef.current) {
+        return;
+      }
 
       if (!response.ok) {
         throw new Error('Backend TTS endpoint unavailable');
@@ -357,6 +381,10 @@ export function PlaygroundPage() {
         speechMarks?: SpeechMark[];
         cacheHit?: boolean;
       };
+
+      if (requestId !== playbackRequestIdRef.current) {
+        return;
+      }
 
       if (!data.audioBase64) {
         throw new Error('Backend response missing audio payload');
@@ -386,15 +414,22 @@ export function PlaygroundPage() {
       };
 
       audio.onended = () => {
+        if (requestId !== playbackRequestIdRef.current) return;
         clearPlayback();
         setStatusMessage('Cloud TTS playback completed.');
       };
       audio.onerror = () => {
+        if (requestId !== playbackRequestIdRef.current) return;
         clearPlayback();
         setStatusMessage('Cloud audio could not play; check browser audio settings.');
       };
 
       await audio.play();
+      if (requestId !== playbackRequestIdRef.current) {
+        audio.pause();
+        audio.src = '';
+        return;
+      }
       scheduleHighlights();
       setStatusMessage(
         data.cacheHit
@@ -402,6 +437,9 @@ export function PlaygroundPage() {
           : 'Playing Cloud TTS from Spring Boot backend.',
       );
     } catch {
+      if (requestId !== playbackRequestIdRef.current || abortController.signal.aborted) {
+        return;
+      }
       // Browser Web Speech fallback when backend or Google TTS API key is unavailable
       if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
         clearPlayback();
@@ -414,6 +452,7 @@ export function PlaygroundPage() {
       utterance.rate = 0.95;
 
       utterance.onboundary = (event) => {
+        if (requestId !== playbackRequestIdRef.current) return;
         if (!profile.aids.bimodalHighlighting || event.name !== 'word') return;
         const idx = words.findIndex(
           (token) => event.charIndex >= token.start && event.charIndex < token.end,
@@ -424,11 +463,13 @@ export function PlaygroundPage() {
       };
 
       utterance.onend = () => {
+        if (requestId !== playbackRequestIdRef.current) return;
         clearPlayback();
         setStatusMessage('TTS playback completed.');
       };
 
       utterance.onerror = () => {
+        if (requestId !== playbackRequestIdRef.current) return;
         clearPlayback();
         setStatusMessage('Browser speech playback stopped or could not start.');
       };

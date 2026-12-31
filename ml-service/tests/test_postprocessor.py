@@ -537,3 +537,28 @@ def test_romanian_oov_multi_diacritic_and_cedilla_restoration(literal: str, expe
     assert result.word_spans[0].correctionKind == "DIACRITIC_RESTORATION"
     assert result.word_spans[0].literalText == literal
     _assert_span_invariant(result)
+
+
+def test_all_caps_merged_word_and_reranked_word_are_not_treated_as_mixed_case() -> None:
+    pp = DyslexiaPostProcessor()
+    split_result = _run(pp, "IFYOU", "en-US", confidence=0.5)
+    assert split_result.reconstructed_text == "IF YOU"
+    assert split_result.word_spans[0].correctionKind == "PHONETIC_SPELLING"
+    _assert_span_invariant(split_result)
+
+    class AllCapsReranker(_StubReranker):
+        def score_slots(self, requests):
+            scores = {}
+            for slot in requests:
+                slot_scores = dict.fromkeys(slot.candidates, -10.0)
+                if "bird" in slot_scores:
+                    slot_scores["bird"] = -1.0
+                scores[slot.slot_id] = slot_scores
+            return scores
+
+    rerank_pp = DyslexiaPostProcessor(reranker=AllCapsReranker())
+    rerank_result = rerank_pp.process_lines(
+        [_single_line("THE DRID FLEW", confidence=0.6)], language="en-US"
+    )
+    assert rerank_result.reconstructed_text == "THE BIRD FLEW"
+    _assert_span_invariant(rerank_result)

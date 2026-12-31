@@ -204,6 +204,11 @@ class SpeechSynthesisServiceTest {
         assertThatThrownBy(() -> service.synthesize(tooFast))
                 .isInstanceOf(ResponseStatusException.class)
                 .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
+
+        SpeechDtos.SynthesizeRequest nanSpeed = new SpeechDtos.SynthesizeRequest("Hello", "en-US-Neural2-F", Double.NaN, "en-US");
+        assertThatThrownBy(() -> service.synthesize(nanSpeed))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
     }
 
     @Test
