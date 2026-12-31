@@ -286,6 +286,54 @@ def test_unscoreable_candidates_are_skipped(reranker):
     assert set(scores[2]) == {"hair"}
 
 
+def test_l2r_tiebreak_fires_only_for_differing_subword_counts(reranker, monkeypatch):
+    # Two finalists within the tie margin that differ in subword count trigger a
+    # best-effort l2r re-score (extra single-row passes).
+    import ml_core.contextual_reranker as cr
+
+    # Force a huge margin so the top-2 are always treated as tied, and count forward
+    # passes to confirm the tie-break runs when the finalists differ in subword count.
+    monkeypatch.setattr(cr, "_L2R_TIEBREAK_MARGIN", 1_000.0)
+    passes = []
+    run = reranker._session.run
+
+    def track(output_names, feeds):
+        passes.append(feeds["input_ids"].shape[0])
+        return run(output_names, feeds)
+
+    monkeypatch.setattr(reranker._session, "run", track)
+    # "biserică" (1 subword) vs "playful" (2 subwords): differing counts -> tie-break.
+    request = SlotCandidateRequest(0, "merg la", "pentru lumină", ["biserică", "playful"])
+    scores = reranker.score_slots([request])
+
+    assert set(scores[0]) == {"biserică", "playful"}
+    for value in scores[0].values():
+        assert math.isfinite(value)
+    # The initial batched pass plus extra single-row l2r passes ran.
+    assert len(passes) > 1
+
+
+def test_l2r_tiebreak_skipped_for_equal_subword_counts(reranker, monkeypatch):
+    import ml_core.contextual_reranker as cr
+
+    monkeypatch.setattr(cr, "_L2R_TIEBREAK_MARGIN", 1_000.0)
+    passes = []
+    run = reranker._session.run
+
+    def track(output_names, feeds):
+        passes.append(feeds["input_ids"].shape[0])
+        return run(output_names, feeds)
+
+    monkeypatch.setattr(reranker._session, "run", track)
+    # "playful" and "playing" both split into 2 subwords: equal counts -> no tie-break.
+    request = SlotCandidateRequest(0, "merg la", "pentru", ["playful", "playing"])
+    scores = reranker.score_slots([request])
+
+    assert set(scores[0]) == {"playful", "playing"}
+    # Only the single batched scoring pass ran; no extra l2r passes.
+    assert len(passes) == 1
+
+
 def test_batched_scoring_across_multiple_slots(reranker, monkeypatch):
     requests = [
         SlotCandidateRequest(10, "I have blond", "blue eyes", ["hair", "eyes"]),
@@ -306,7 +354,10 @@ def test_batched_scoring_across_multiple_slots(reranker, monkeypatch):
     assert set(scores[10]) == {"hair", "eyes"}
     assert set(scores[20]) == {"biserică", "playful"}
     assert set(scores[30]) == {"blue"}
-    assert observed_rows == [4]
+    # The main scoring pass runs as a single padded batch of all 4 slot/subword rows.
+    # (A best-effort l2r tie-break may add extra single-row passes only for genuinely
+    # tied finalists that differ in subword count; the first pass is always the batch.)
+    assert observed_rows[0] == 4
     # Determinism: identical request yields identical scores.
     repeat = reranker.score_slots(requests)
     assert repeat == scores

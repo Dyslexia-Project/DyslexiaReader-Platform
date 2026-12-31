@@ -28,9 +28,13 @@ def _run(pp: DyslexiaPostProcessor, text: str, language: str, confidence: float 
 
 
 def _assert_span_invariant(result: PostProcessResult) -> None:
+    # Spans carry UTF-16 code-unit offsets (schema contract), so validate against a
+    # UTF-16-LE encoding of the reconstructed text rather than Python code-point slicing.
+    encoded = result.reconstructed_text.encode("utf-16-le")
     for span in result.word_spans:
         assert span.start <= span.end
-        assert result.reconstructed_text[span.start : span.end] == span.reconstructedText
+        sliced = encoded[span.start * 2 : span.end * 2].decode("utf-16-le")
+        assert sliced == span.reconstructedText
 
 
 # --------------------------------------------------------------------------------------
@@ -124,7 +128,7 @@ def test_three_word_split_requires_a_very_common_first_word(
 
 @pytest.mark.parametrize(
     ("literal", "expected"),
-    [("scoala", "școală"), ("romana", "română"), ("lectura", "lectură")],
+    [("romana", "română"), ("lectura", "lectură")],
 )
 def test_diacritic_restoration(pp: DyslexiaPostProcessor, literal: str, expected: str) -> None:
     result = _run(pp, literal, "ro-RO", confidence=0.5)
@@ -133,6 +137,22 @@ def test_diacritic_restoration(pp: DyslexiaPostProcessor, literal: str, expected
     assert span.correctionKind == "DIACRITIC_RESTORATION"
     assert span.literalText == literal
     assert span.reconstructedText == expected
+    _assert_span_invariant(result)
+
+
+def test_diacritic_restoration_prefers_minimal_edit_valid_inflection(
+    pp: DyslexiaPostProcessor,
+) -> None:
+    # ``scoala`` has two valid accented inflections in the lexicon: ``școala`` (the
+    # definite "the school", one diacritic away) and ``școală`` ("a school", two away).
+    # Without sentence context the fast path restores the minimal-edit valid form; the
+    # review's fix keeps ``școala`` in the lexicon rather than forcibly rewriting it to
+    # the indefinite ``școală`` (which produced ungrammatical Romanian).
+    result = _run(pp, "scoala", "ro-RO", confidence=0.5)
+    assert result.reconstructed_text == "școala"
+    span = result.word_spans[0]
+    assert span.correctionKind == "DIACRITIC_RESTORATION"
+    assert "\u0219" in result.reconstructed_text  # ș comma-below, not cedilla
     _assert_span_invariant(result)
 
 
@@ -264,6 +284,32 @@ def test_punctuation_and_capitalization_preserved(pp: DyslexiaPostProcessor) -> 
 def test_overall_confidence_in_range(pp: DyslexiaPostProcessor) -> None:
     result = _run(pp, "the bird", "en-US", confidence=0.9)
     assert 0.0 <= result.overall_confidence <= 1.0
+
+
+def test_wordspans_use_utf16_offsets_with_emoji(pp: DyslexiaPostProcessor) -> None:
+    # A supplementary-plane char (📖) is one Python code point but two UTF-16 code units
+    # (a surrogate pair). wordSpans must report UTF-16 code-unit offsets per the schema,
+    # so "bird"'s span starts one unit later than its Python code-point index.
+    result = _run(pp, "📖 The dird flew", "en-US", confidence=0.5)
+    assert result.reconstructed_text == "📖 The bird flew"
+    span = next(s for s in result.word_spans if s.literalText == "dird")
+    assert span.reconstructedText == "bird"
+    assert span.correctionKind == "MIRROR_REVERSAL"
+
+    text = result.reconstructed_text
+    py_index = text.index("bird")
+    # Python code-point index differs from the UTF-16 offset by exactly one (the emoji).
+    assert py_index == 6
+    assert span.start == 7
+    assert span.end == 11
+    # The authoritative UTF-16 slice must equal the reconstructed token.
+    encoded = text.encode("utf-16-le")
+    assert encoded[span.start * 2 : span.end * 2].decode("utf-16-le") == "bird"
+    # And the helper agrees with the emitted offsets.
+    from ml_core.postprocessor import utf16_offset
+
+    assert utf16_offset(text, py_index) == span.start
+    assert utf16_offset(text, py_index + len("bird")) == span.end
 
 
 def test_empty_predictions(pp: DyslexiaPostProcessor) -> None:
@@ -526,7 +572,6 @@ def test_reranker_keeps_protected_literals(text, language, preferred, expected) 
         ("cunostinte", "cunoștințe"),
         ("ecuatie", "ecuație"),
         ("intelegere", "înțelegere"),
-        ("şcoală", "școală"),
     ],
 )
 def test_romanian_oov_multi_diacritic_and_cedilla_restoration(literal: str, expected: str) -> None:
@@ -536,6 +581,209 @@ def test_romanian_oov_multi_diacritic_and_cedilla_restoration(literal: str, expe
     assert len(result.word_spans) == 1
     assert result.word_spans[0].correctionKind == "DIACRITIC_RESTORATION"
     assert result.word_spans[0].literalText == literal
+    _assert_span_invariant(result)
+
+
+@pytest.mark.parametrize("language", ["ro-RO", "bilingual-en-ro"])
+@pytest.mark.parametrize(
+    ("literal", "expected"),
+    [
+        ("şcoală", "școală"),   # cedilla ş -> comma-below ș (word becomes valid)
+        ("ştiinţă", "știință"), # both ş and ţ cedillas normalized
+        ("faţă", "față"),       # cedilla ţ -> ț (valid in-lexicon word)
+    ],
+)
+def test_romanian_legacy_cedilla_normalized_without_badge(
+    language: str, literal: str, expected: str
+) -> None:
+    # Legacy cedilla pre-normalization (TX-11) is an encoding fix, not a spelling
+    # correction: the short line must become the canonical comma-below form, never flag
+    # LOW_CONFIDENCE, and emit NO span (no spelling-error badge).
+    pp = DyslexiaPostProcessor()
+    result = pp.process_lines([_single_line(literal, confidence=0.5)], language=language)
+    assert result.reconstructed_text == expected
+    assert result.raw_text == expected
+    assert result.word_spans == []
+    _assert_span_invariant(result)
+
+
+def test_romanian_cedilla_in_sentence_preserves_offsets() -> None:
+    # Cedilla normalization inside a multi-word line keeps every other span correct.
+    pp = DyslexiaPostProcessor()
+    result = pp.process_lines(
+        [_single_line("Mergem la şcoală mâine.", confidence=0.95)], language="ro-RO"
+    )
+    assert result.reconstructed_text == "Mergem la școală mâine."
+    assert "ş" not in result.reconstructed_text
+    assert all(s.correctionKind != "LOW_CONFIDENCE" for s in result.word_spans)
+    _assert_span_invariant(result)
+
+
+def test_ro_cedilla_helper_covers_all_four_forms_and_is_offset_preserving() -> None:
+    from ml_core.postprocessor import _normalize_ro_cedilla
+
+    # All four legacy cedilla code points map 1:1 to comma-below, for RO languages only.
+    source = "Ş ş Ţ ţ"
+    assert _normalize_ro_cedilla(source, "ro-RO") == "Ș ș Ț ț"
+    assert _normalize_ro_cedilla(source, "bilingual-en-ro") == "Ș ș Ț ț"
+    # Non-RO languages leave the text untouched.
+    assert _normalize_ro_cedilla(source, "en-US") == source
+    # 1:1 substitution preserves length (and therefore per-character offsets).
+    assert len(_normalize_ro_cedilla(source, "ro-RO")) == len(source)
+
+
+# --------------------------------------------------------------------------------------
+# Adjacent split-word merging: "com puter" -> "computer", "bi se rică" -> "biserică".
+# --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "language", "expected"),
+    [
+        ("com puter", "en-US", "computer"),
+        ("a nd", "en-US", "and"),
+        ("bi se rică", "ro-RO", "biserică"),
+    ],
+)
+def test_adjacent_split_words_merge(
+    pp: DyslexiaPostProcessor, text: str, language: str, expected: str
+) -> None:
+    result = pp.process_lines([_single_line(text, confidence=0.6)], language=language)
+    assert result.reconstructed_text == expected
+    # raw_text keeps the original spaced fragments; the span records the merge.
+    assert result.raw_text == text
+    span = next(s for s in result.word_spans if s.reconstructedText == expected)
+    assert span.literalText == text
+    assert span.correctionKind == "PHONETIC_SPELLING"
+    _assert_span_invariant(result)
+
+
+@pytest.mark.parametrize(
+    ("text", "language"),
+    [
+        ("the cat", "en-US"),       # two common words: never glued
+        ("I am happy", "en-US"),    # genuine phrase of common words
+        ("to day", "en-US"),        # both halves common -> leave as two words
+        ("biserică mare", "ro-RO"), # already two valid words
+    ],
+)
+def test_common_word_phrases_are_not_merged(
+    pp: DyslexiaPostProcessor, text: str, language: str
+) -> None:
+    result = pp.process_lines([_single_line(text, confidence=0.6)], language=language)
+    assert result.reconstructed_text == text
+    _assert_span_invariant(result)
+
+
+def test_merge_preserves_offsets_mid_sentence(pp: DyslexiaPostProcessor) -> None:
+    result = pp.process_lines(
+        [_single_line("I used my com puter today", confidence=0.6)], language="en-US"
+    )
+    assert result.reconstructed_text == "I used my computer today"
+    span = next(s for s in result.word_spans if s.reconstructedText == "computer")
+    assert span.literalText == "com puter"
+    _assert_span_invariant(result)
+
+
+# --------------------------------------------------------------------------------------
+# Confidence fusion: span confidence reflects HTR confidence + edit cost (+ reranker
+# margin) rather than a single flat per-kind constant, clamped to [0, 1].
+# --------------------------------------------------------------------------------------
+
+
+def test_fused_confidence_helper_clamps_and_varies() -> None:
+    from ml_core.postprocessor import _CORRECTION_CONFIDENCE, _fuse_confidence
+
+    floor = _CORRECTION_CONFIDENCE["MIRROR_REVERSAL"]
+    # A cheap edit with full HTR confidence sits at or above the kind floor, <= 1.0.
+    high = _fuse_confidence("MIRROR_REVERSAL", htr_conf=1.0, edit_cost=0.0)
+    # A costlier edit with low HTR confidence is lower, but never below the floor.
+    low = _fuse_confidence("MIRROR_REVERSAL", htr_conf=0.3, edit_cost=0.9)
+    assert floor <= low <= high <= 1.0
+    assert high > low  # the output genuinely varies with the evidence
+    # A decisive reranker margin lifts confidence further (still clamped).
+    with_margin = _fuse_confidence(
+        "PHONETIC_SPELLING", htr_conf=1.0, edit_cost=0.0, delta_pll=8.0
+    )
+    without_margin = _fuse_confidence("PHONETIC_SPELLING", htr_conf=1.0, edit_cost=0.0)
+    assert with_margin > without_margin
+    assert with_margin <= 1.0
+
+
+def test_span_confidence_is_fused_not_a_flat_constant(pp: DyslexiaPostProcessor) -> None:
+    from ml_core.postprocessor import _CORRECTION_CONFIDENCE
+
+    # Two mirror-reversal corrections at different HTR confidences must report different
+    # span confidences (the old code returned the flat _CORRECTION_CONFIDENCE constant).
+    low = _run(pp, "dird", "en-US", confidence=0.30).word_spans[0]
+    high = _run(pp, "dird", "en-US", confidence=0.95).word_spans[0]
+    assert low.correctionKind == high.correctionKind == "MIRROR_REVERSAL"
+    assert 0.0 <= low.confidence <= 1.0
+    assert 0.0 <= high.confidence <= 1.0
+    assert high.confidence != low.confidence
+    assert low.confidence >= _CORRECTION_CONFIDENCE["MIRROR_REVERSAL"]
+
+
+# --------------------------------------------------------------------------------------
+# True 2-pass reranking: Pass 1 cleans unambiguous OOVs, Pass 2 scores against the
+# cleaned context (not the raw OOV neighbours).
+# --------------------------------------------------------------------------------------
+
+
+class _CleanContextReranker:
+    """Stub that only prefers 'bird' when the surrounding context is already cleaned.
+
+    It returns a decisive boost for 'bird' ONLY when both 'the' and 'school' appear in the
+    context. With the old single-pass pipeline the neighbours would still be the raw
+    'hte'/'sckool', so this boost would never fire; the true 2-pass loop cleans them in
+    Pass 1 first, so Pass 2 sees 'the ... school' and corrects 'dird'.
+    """
+
+    @property
+    def is_loaded(self) -> bool:
+        return True
+
+    def score_slots(self, requests):
+        results = {}
+        for request in requests:
+            context = f"{request.left_context} {request.right_context}".lower()
+            preferred = "bird" if ("the" in context and "school" in context) else None
+            scores = {}
+            for candidate in request.candidates:
+                if candidate == preferred:
+                    scores[candidate] = -1.0
+                elif candidate == request.candidates[0]:
+                    scores[candidate] = -6.0
+                else:
+                    scores[candidate] = -9.0
+            results[request.slot_id] = scores
+        return results
+
+
+def test_two_pass_cleans_context_before_scoring_ambiguous_word() -> None:
+    # "hte" (Pass-1 cheap transposition -> "the") and the OOV "sckool" must be cleaned
+    # enough that Pass 2 sees a clean "the ... school" context and fixes "dird" -> "bird".
+    pp = DyslexiaPostProcessor(reranker=_CleanContextReranker())
+    result = pp.process_lines(
+        [_single_line("The dird flew over hte school", confidence=0.6)], language="en-US"
+    )
+    assert result.reconstructed_text == "The bird flew over the school"
+    kinds = {s.literalText: s.correctionKind for s in result.word_spans}
+    assert kinds["hte"] == "TRANSPOSITION"   # resolved in Pass 1
+    assert kinds["dird"] == "MIRROR_REVERSAL"  # resolved in Pass 2 on cleaned context
+    _assert_span_invariant(result)
+
+
+def test_two_pass_pass1_leaves_ambiguous_oov_for_reranker() -> None:
+    # "sckool" ties across school/scale/skull/skill on raw cost, so Pass 1 must NOT guess;
+    # with a reranker that offers no preference it stays literal (deferred, not corrupted).
+    pp = DyslexiaPostProcessor(reranker=_CleanContextReranker())
+    result = pp.process_lines(
+        [_single_line("over hte sckool today", confidence=0.6)], language="en-US"
+    )
+    # "hte" is a cheap unambiguous Pass-1 fix; "sckool" is left for context it never gets.
+    assert result.reconstructed_text.startswith("over the ")
+    assert "sckool" in result.reconstructed_text
     _assert_span_invariant(result)
 
 

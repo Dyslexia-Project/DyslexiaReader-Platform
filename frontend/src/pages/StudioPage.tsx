@@ -10,19 +10,24 @@ import {
 } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ImageCropRotateEditor } from '../components/ImageCropRotateEditor';
+import { Icon } from '../components/Icon';
 import { useAuth } from '../context/AuthContext';
+import { useProfile } from '../context/ProfileContext';
 import { extractDocument } from '../services/documentService';
 import type {
   DocumentExtractResponse,
   DocumentLanguage,
   HandwritingModelChoice,
+  ReaderImportState,
   ReconstructedWordSpan,
+  SpanDecision,
   UiExtractionMode,
 } from '../types/document';
 
 const ACCEPTED_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp', '.pdf', '.docx', '.txt'];
 
-type SpanDecision = 'unreviewed' | 'accepted' | 'reverted';
+/** Backend joins page texts with this separator (DocumentExtractionService.java). */
+const PAGE_JOIN_SEPARATOR = '\n\n';
 
 function isReviewableSpan(span: ReconstructedWordSpan): boolean {
   return span.literalText !== span.reconstructedText || span.correctionKind !== 'NONE';
@@ -45,6 +50,7 @@ function formatCorrectionKind(kind: ReconstructedWordSpan['correctionKind']): st
 export function StudioPage() {
   const navigate = useNavigate();
   const { token } = useAuth();
+  const { theme, fontFamilyCSS } = useProfile();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -297,22 +303,19 @@ export function StudioPage() {
     [indexedSpans],
   );
 
-  // Map each page to its character range inside result.reconstructedText
+  // Map each page to its character range inside result.reconstructedText using
+  // deterministic cumulative UTF-16 offsets. The backend joins page texts with
+  // PAGE_JOIN_SEPARATOR ("\n\n"), so offsets are fully predictable and safe for
+  // empty, short, or repeated page text (no brittle indexOf scanning).
   const pageRanges = useMemo(() => {
     if (!result) return [];
     let cursor = 0;
-    return result.pages.map((page) => {
-      if (page.text.length === 0) {
-        return { page, start: cursor, end: cursor };
-      }
-      const foundIdx = result.reconstructedText.indexOf(page.text, cursor);
-      if (foundIdx >= 0) {
-        const start = foundIdx;
-        const end = foundIdx + page.text.length;
-        cursor = end;
-        return { page, start, end };
-      }
-      return { page, start: -1, end: -1 };
+    return result.pages.map((page, idx) => {
+      const start = cursor;
+      const end = start + page.text.length;
+      // Advance past this page plus the separator the backend inserts between pages.
+      cursor = end + (idx < result.pages.length - 1 ? PAGE_JOIN_SEPARATOR.length : 0);
+      return { page, start, end };
     });
   }, [result]);
 
@@ -405,6 +408,34 @@ export function StudioPage() {
     return output;
   };
 
+  // Reconstruct a page's true literal (raw transcription) view. Prefer the
+  // page-scoped rawText when the backend provides it; otherwise swap every
+  // annotated span in the reconstructed page slice back to its literalText so
+  // unannotated differences in the reconstructed text are never lost.
+  const buildLiteralTextForRange = (
+    page: { text: string; rawText?: string },
+    rangeStart: number,
+    entries: Array<{ span: ReconstructedWordSpan; idx: number }>,
+  ): string => {
+    if (typeof page.rawText === 'string' && page.rawText.length > 0) {
+      return page.rawText;
+    }
+    const text = page.text;
+    if (entries.length === 0) return text;
+    let output = '';
+    let localCursor = 0;
+    const sorted = [...entries].sort((a, b) => a.span.start - b.span.start);
+    for (const { span } of sorted) {
+      const relStart = span.start - rangeStart;
+      const relEnd = span.end - rangeStart;
+      if (relStart < localCursor || relStart < 0 || relEnd > text.length) continue;
+      output += text.slice(localCursor, relStart) + span.literalText;
+      localCursor = relEnd;
+    }
+    output += text.slice(localCursor);
+    return output;
+  };
+
   const hasExtractedText = Boolean(
     result && (result.reconstructedText.trim().length > 0 || result.rawText.trim().length > 0),
   );
@@ -416,19 +447,29 @@ export function StudioPage() {
     if (viewMode === 'literal' && (sendAllPages || result.pages.length === 1)) {
       // Preserve exact rawText in Literal Transcription mode instead of reversing a diff
       textToSend = result.rawText;
+    } else if (viewMode === 'literal') {
+      // Single page literal view: reconstruct this page's true raw transcription
+      textToSend = buildLiteralTextForRange(currentRange.page, currentRange.start, currentPageSpans);
     } else if (sendAllPages || result.pages.length === 1) {
       textToSend = buildFinalTextForRange(result.reconstructedText, 0, indexedSpans);
     } else {
       textToSend = buildFinalTextForRange(currentRange.page.text, currentRange.start, currentPageSpans);
     }
 
-    navigate('/playground', {
-      state: {
-        importedText: textToSend,
-        fileName: selectedFile?.name,
-        importId: Date.now(),
-      },
-    });
+    // Pass the full structured extraction payload so the Reader can keep
+    // wordSpans, pages, rawText and the user's per-word decisions. A plain
+    // importedText string remains for backwards-compatible consumers.
+    const importState: ReaderImportState = {
+      importId: Date.now(),
+      fileName: selectedFile?.name,
+      importedText: textToSend,
+      extractionResult: result,
+      spanDecisions,
+      activePage: currentPageIdx,
+      viewMode,
+    };
+
+    navigate('/playground', { state: importState });
   };
 
   const handlePageChange = (nextIdx: number) => {
@@ -471,14 +512,17 @@ export function StudioPage() {
 
     if (!pageText.trim()) {
       return (
-        <span style={{ color: '#475569', fontStyle: 'italic' }}>
+        <span style={{ color: theme.mutedText }}>
           No text was found on this page. Try a clearer image or another extraction mode.
         </span>
       );
     }
 
-    if (viewMode === 'literal' && result && result.pages.length === 1 && currentPageReviewableSpans.length === 0) {
-      return <span>{result.rawText}</span>;
+    // Literal Transcription: show this page's true raw transcription. On any
+    // page count we reconstruct it accurately (page.rawText when available,
+    // otherwise the reconstructed slice with every span reverted to literal).
+    if (viewMode === 'literal') {
+      return <span>{buildLiteralTextForRange(currentRange.page, rangeStart, currentPageSpans)}</span>;
     }
 
     const sortedSpans = [...currentPageSpans].sort((a, b) => a.span.start - b.span.start);
@@ -490,12 +534,8 @@ export function StudioPage() {
     let localCursor = 0;
 
     sortedSpans.forEach(({ span, idx }, arrayIndex) => {
-      const relStart =
-        rangeStart >= 0
-          ? span.start - rangeStart
-          : pageText.indexOf(span.reconstructedText, localCursor);
-      const relEnd =
-        rangeStart >= 0 ? span.end - rangeStart : relStart + span.reconstructedText.length;
+      const relStart = span.start - rangeStart;
+      const relEnd = span.end - rangeStart;
 
       if (relStart < localCursor || relStart < 0 || relEnd > pageText.length) return;
 
@@ -508,44 +548,33 @@ export function StudioPage() {
       }
 
       const usingSuggested = isUsingSuggested(idx);
-      const displayedWord =
-        viewMode === 'literal'
-          ? span.literalText
-          : usingSuggested
-            ? span.reconstructedText
-            : span.literalText;
+      const displayedWord = usingSuggested ? span.reconstructedText : span.literalText;
 
       if (!isReviewableSpan(span)) {
         elements.push(<span key={`unchanged-${idx}`}>{displayedWord}</span>);
       } else {
         const isSelected = activeReviewSpanIdx === idx;
-        const showingSuggested = viewMode === 'assisted' && usingSuggested;
+        // Non-interactive inline marker: a dotted border-token underline that
+        // can be clicked with a pointer but is NOT a keyboard tab stop. This
+        // avoids 50+ tab stops on long documents (keyboard users step through
+        // the single "Review suggestions (N)" panel instead).
         elements.push(
-          <button
-            key={`chip-${idx}`}
-            type="button"
-            aria-expanded={isSelected}
-            aria-label={`${displayedWord}, written ${span.literalText}, suggested ${span.reconstructedText}. Activate to review.`}
+          <span
+            key={`marker-${idx}`}
             onClick={() => setActiveReviewSpanIdx((prev) => (prev === idx ? null : idx))}
+            title={`Written: ${span.literalText} → Read as: ${span.reconstructedText}`}
             style={{
-              display: 'inline',
-              margin: '0 1px',
-              padding: '1px 6px',
-              borderRadius: '5px',
-              fontSize: 'inherit',
-              fontFamily: 'inherit',
               fontWeight: 600,
               cursor: 'pointer',
-              backgroundColor: showingSuggested ? '#DBEAFE' : '#FEF3C7',
-              color: showingSuggested ? '#1E3A8A' : '#92400E',
-              border: 'none',
-              borderBottom: showingSuggested ? '2px dotted #155EEF' : '2px dashed #B45309',
-              outline: isSelected ? '3px solid #155EEF' : undefined,
-              outlineOffset: isSelected ? '2px' : undefined,
+              color: usingSuggested ? theme.wordHighlightBorder : theme.mutedText,
+              borderBottom: `2px dotted ${usingSuggested ? theme.wordHighlightBorder : theme.border}`,
+              backgroundColor: isSelected ? theme.sentenceHighlight : 'transparent',
+              borderRadius: isSelected ? '4px' : undefined,
+              padding: isSelected ? '0 2px' : undefined,
             }}
           >
             {displayedWord}
-          </button>,
+          </span>,
         );
       }
 
@@ -565,14 +594,16 @@ export function StudioPage() {
         padding: '24px',
         maxWidth: '1120px',
         margin: '0 auto',
-        fontFamily: 'system-ui, sans-serif',
-        color: '#0F172A',
+        fontFamily: fontFamilyCSS,
+        color: theme.text,
+        backgroundColor: theme.background,
       }}
     >
-      <h1 style={{ marginTop: 0, marginBottom: '8px', fontSize: '28px', color: '#0F172A' }}>
+      <h1 style={{ marginTop: 0, marginBottom: '8px', fontSize: '28px', color: theme.text }}>
+        <Icon name="upload" size={26} style={{ marginRight: '10px', verticalAlign: '-4px' }} />
         Document &amp; Handwriting Upload Studio
       </h1>
-      <p style={{ marginTop: 0, color: '#475569', marginBottom: '20px', fontSize: '15px' }}>
+      <p className="reading-measure" style={{ marginTop: 0, color: theme.mutedText, marginBottom: '20px', fontSize: '15px' }}>
         Upload photos of handwritten notes, worksheets, PDFs, Word documents, or plain text to
         reconstruct dyslexic spelling patterns and open them in the accessible reader.
       </p>
@@ -585,7 +616,7 @@ export function StudioPage() {
           marginBottom: statusAnnouncement ? '14px' : 0,
           padding: statusAnnouncement ? '10px 14px' : 0,
           borderRadius: '8px',
-          backgroundColor: statusAnnouncement ? '#EFF6FF' : 'transparent',
+          backgroundColor: statusAnnouncement ? theme.sentenceHighlight : 'transparent',
           border: statusAnnouncement ? '1px solid #BFDBFE' : 'none',
           color: '#1E3A8A',
           fontSize: '14px',
@@ -610,16 +641,16 @@ export function StudioPage() {
         style={{
           padding: '28px',
           borderRadius: '10px',
-          border: `2px dashed ${isDragging ? '#155EEF' : '#94A3B8'}`,
-          backgroundColor: isDragging ? '#EFF6FF' : '#FFFFFF',
+          border: `2px dashed ${isDragging ? theme.focus : '#94A3B8'}`,
+          backgroundColor: isDragging ? theme.sentenceHighlight : theme.surfaceElevated,
           textAlign: 'center',
           transition: 'background-color 0.15s ease, border-color 0.15s ease',
         }}
       >
-        <div style={{ fontSize: '16px', fontWeight: 700, color: '#0F172A', marginBottom: '6px' }}>
+        <div style={{ fontSize: '16px', fontWeight: 700, color: theme.text, marginBottom: '6px' }}>
           Drag &amp; drop one document or handwritten photo here
         </div>
-        <div style={{ fontSize: '13px', color: '#475569', marginBottom: '16px' }}>
+        <div style={{ fontSize: '15px', color: theme.mutedText, marginBottom: '16px' }}>
           Accepted formats: <code>.png</code>, <code>.jpg</code>, <code>.webp</code>,{' '}
           <code>.pdf</code>, <code>.docx</code>, and <code>.txt</code> (<code>.txt</code> is read
           locally in your browser).
@@ -661,9 +692,9 @@ export function StudioPage() {
               style={{
                 padding: '10px 16px',
                 borderRadius: '6px',
-                border: '1px solid #CBD5E1',
-                backgroundColor: '#F8FAFC',
-                color: '#0F172A',
+                border: `1px solid ${theme.border}`,
+                backgroundColor: theme.surface,
+                color: theme.text,
                 fontWeight: 600,
                 cursor: 'pointer',
               }}
@@ -684,7 +715,7 @@ export function StudioPage() {
               borderRadius: '999px',
               backgroundColor: '#E0E7FF',
               color: '#1E3A8A',
-              fontSize: '13px',
+              fontSize: '15px',
               fontWeight: 600,
             }}
           >
@@ -728,12 +759,12 @@ export function StudioPage() {
             marginTop: '16px',
             padding: '16px',
             borderRadius: '10px',
-            border: '1px solid #CBD5E1',
-            backgroundColor: '#FFFFFF',
+            border: `1px solid ${theme.border}`,
+            backgroundColor: theme.surfaceElevated,
           }}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-            <strong style={{ fontSize: '14px', color: '#0F172A' }}>
+            <strong style={{ fontSize: '14px', color: theme.text }}>
               Local Plain-Text Preview ({selectedFile.name})
             </strong>
             <span style={{ fontSize: '12px', color: '#065F46', backgroundColor: '#ECFDF5', padding: '2px 8px', borderRadius: '999px', fontWeight: 600 }}>
@@ -745,9 +776,9 @@ export function StudioPage() {
               margin: 0,
               padding: '12px',
               borderRadius: '6px',
-              backgroundColor: '#F8FAFC',
-              border: '1px solid #E2E8F0',
-              color: '#1E293B',
+              backgroundColor: theme.surface,
+              border: `1px solid ${theme.borderSubtle}`,
+              color: theme.text,
               fontSize: '14px',
               maxHeight: '180px',
               overflowY: 'auto',
@@ -771,13 +802,13 @@ export function StudioPage() {
             marginTop: '16px',
             padding: '16px',
             borderRadius: '10px',
-            border: '1px solid #CBD5E1',
-            backgroundColor: '#FFFFFF',
-            color: '#334155',
+            border: `1px solid ${theme.border}`,
+            backgroundColor: theme.surfaceElevated,
+            color: theme.text,
             fontSize: '14px',
           }}
         >
-          <strong style={{ color: '#0F172A', display: 'block', marginBottom: '4px' }}>
+          <strong style={{ color: theme.text, display: 'block', marginBottom: '4px' }}>
             {selectedFile.name} ({formatFileSize(selectedFile.size)})
           </strong>
           Preview unavailable; you can still process this supported file.
@@ -792,9 +823,9 @@ export function StudioPage() {
             marginTop: '18px',
             padding: '18px',
             borderRadius: '10px',
-            border: '1px solid #CBD5E1',
-            backgroundColor: '#FFFFFF',
-            color: '#0F172A',
+            border: `1px solid ${theme.border}`,
+            backgroundColor: theme.surfaceElevated,
+            color: theme.text,
           }}
         >
           <div
@@ -810,7 +841,7 @@ export function StudioPage() {
               <div>
                 <label
                   htmlFor="extraction-mode-select"
-                  style={{ display: 'block', fontSize: '13px', fontWeight: 700, marginBottom: '6px', color: '#0F172A' }}
+                  style={{ display: 'block', fontSize: '15px', fontWeight: 700, marginBottom: '6px', color: theme.text }}
                 >
                   Extraction Mode
                 </label>
@@ -822,9 +853,9 @@ export function StudioPage() {
                   style={{
                     padding: '9px 12px',
                     borderRadius: '6px',
-                    border: '1px solid #CBD5E1',
-                    backgroundColor: isPlainTextFile ? '#F1F5F9' : '#FFFFFF',
-                    color: '#0F172A',
+                    border: `1px solid ${theme.border}`,
+                    backgroundColor: isPlainTextFile ? theme.surface : theme.surfaceElevated,
+                    color: theme.text,
                     fontSize: '14px',
                   }}
                 >
@@ -837,7 +868,7 @@ export function StudioPage() {
               <div>
                 <label
                   htmlFor="extraction-language-select"
-                  style={{ display: 'block', fontSize: '13px', fontWeight: 700, marginBottom: '6px', color: '#0F172A' }}
+                  style={{ display: 'block', fontSize: '15px', fontWeight: 700, marginBottom: '6px', color: theme.text }}
                 >
                   Document Language
                 </label>
@@ -849,9 +880,9 @@ export function StudioPage() {
                   style={{
                     padding: '9px 12px',
                     borderRadius: '6px',
-                    border: '1px solid #CBD5E1',
-                    backgroundColor: '#FFFFFF',
-                    color: '#0F172A',
+                    border: `1px solid ${theme.border}`,
+                    backgroundColor: theme.surfaceElevated,
+                    color: theme.text,
                     fontSize: '14px',
                   }}
                 >
@@ -871,10 +902,10 @@ export function StudioPage() {
                     style={{
                       padding: '9px 12px',
                       borderRadius: '6px',
-                      border: '1px solid #CBD5E1',
-                      backgroundColor: '#F8FAFC',
-                      color: '#334155',
-                      fontSize: '13px',
+                      border: `1px solid ${theme.border}`,
+                      backgroundColor: theme.surface,
+                      color: theme.text,
+                      fontSize: '15px',
                       fontWeight: 600,
                       cursor: 'pointer',
                     }}
@@ -893,9 +924,9 @@ export function StudioPage() {
                   style={{
                     padding: '11px 16px',
                     borderRadius: '6px',
-                    border: '1px solid #CBD5E1',
-                    backgroundColor: '#FFFFFF',
-                    color: '#0F172A',
+                    border: `1px solid ${theme.border}`,
+                    backgroundColor: theme.surfaceElevated,
+                    color: theme.text,
                     fontWeight: 600,
                     fontSize: '14px',
                     cursor: 'pointer',
@@ -910,6 +941,9 @@ export function StudioPage() {
                 disabled={isExtracting}
                 onClick={() => void runExtraction()}
                 style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px',
                   padding: '11px 20px',
                   borderRadius: '6px',
                   border: 'none',
@@ -920,6 +954,7 @@ export function StudioPage() {
                   cursor: isExtracting ? 'not-allowed' : 'pointer',
                 }}
               >
+                <Icon name="read" size={18} />
                 {isExtracting
                   ? 'Reading your document...'
                   : isPlainTextFile
@@ -934,14 +969,14 @@ export function StudioPage() {
               style={{
                 marginTop: '14px',
                 paddingTop: '14px',
-                borderTop: '1px solid #E2E8F0',
+                borderTop: `1px solid ${theme.borderSubtle}`,
                 display: 'flex',
                 flexWrap: 'wrap',
                 alignItems: 'center',
                 gap: '12px',
               }}
             >
-              <span style={{ fontSize: '13px', fontWeight: 700, color: '#0F172A' }}>
+              <span style={{ fontSize: '15px', fontWeight: 700, color: theme.text }}>
                 Handwriting OCR Engine:
               </span>
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -953,9 +988,9 @@ export function StudioPage() {
                   style={{
                     padding: '8px 12px',
                     borderRadius: '6px',
-                    border: ocrModel === 'trocr-onnx' ? '2px solid #155EEF' : '1px solid #CBD5E1',
-                    backgroundColor: ocrModel === 'trocr-onnx' ? '#EFF6FF' : '#FFFFFF',
-                    color: ocrModel === 'trocr-onnx' ? '#1E3A8A' : '#0F172A',
+                    border: ocrModel === 'trocr-onnx' ? `2px solid ${theme.focus}` : `1px solid ${theme.border}`,
+                    backgroundColor: ocrModel === 'trocr-onnx' ? theme.sentenceHighlight : theme.surfaceElevated,
+                    color: ocrModel === 'trocr-onnx' ? theme.text : theme.text,
                     fontWeight: ocrModel === 'trocr-onnx' ? 700 : 500,
                     cursor: isExtracting ? 'not-allowed' : 'pointer',
                   }}
@@ -971,9 +1006,9 @@ export function StudioPage() {
                     padding: '8px 12px',
                     borderRadius: '6px',
                     border:
-                      ocrModel === 'crnn-bilstm-ctc' ? '2px solid #155EEF' : '1px solid #CBD5E1',
-                    backgroundColor: ocrModel === 'crnn-bilstm-ctc' ? '#EFF6FF' : '#FFFFFF',
-                    color: ocrModel === 'crnn-bilstm-ctc' ? '#1E3A8A' : '#0F172A',
+                      ocrModel === 'crnn-bilstm-ctc' ? `2px solid ${theme.focus}` : `1px solid ${theme.border}`,
+                    backgroundColor: ocrModel === 'crnn-bilstm-ctc' ? theme.sentenceHighlight : theme.surfaceElevated,
+                    color: ocrModel === 'crnn-bilstm-ctc' ? theme.text : theme.text,
                     fontWeight: ocrModel === 'crnn-bilstm-ctc' ? 700 : 500,
                     cursor: isExtracting ? 'not-allowed' : 'pointer',
                   }}
@@ -984,7 +1019,7 @@ export function StudioPage() {
             </div>
           )}
 
-          <p style={{ marginTop: '10px', fontSize: '12px', color: '#475569' }}>
+          <p style={{ marginTop: '10px', fontSize: '12px', color: theme.mutedText }}>
             {isPlainTextFile
               ? 'This .txt file is read directly in your browser without uploading to a server.'
               : 'Clicking "Read Document" sends the selected file to the extraction service. If the extraction backend is offline, a clearly labeled demonstration result is shown.'}
@@ -1001,9 +1036,9 @@ export function StudioPage() {
             marginTop: '24px',
             padding: '20px',
             borderRadius: '10px',
-            border: '1px solid #CBD5E1',
-            backgroundColor: '#FFFFFF',
-            color: '#0F172A',
+            border: `1px solid ${theme.border}`,
+            backgroundColor: theme.surfaceElevated,
+            color: theme.text,
           }}
         >
           {/* Metadata badges & quick model comparison */}
@@ -1015,7 +1050,7 @@ export function StudioPage() {
               flexWrap: 'wrap',
               gap: '10px',
               paddingBottom: '14px',
-              borderBottom: '1px solid #E2E8F0',
+              borderBottom: `1px solid ${theme.borderSubtle}`,
               marginBottom: '16px',
             }}
           >
@@ -1024,8 +1059,8 @@ export function StudioPage() {
                 style={{
                   padding: '4px 10px',
                   borderRadius: '999px',
-                  backgroundColor: '#F1F5F9',
-                  color: '#0F172A',
+                  backgroundColor: theme.surface,
+                  color: theme.text,
                   fontSize: '12px',
                   fontWeight: 700,
                 }}
@@ -1104,7 +1139,7 @@ export function StudioPage() {
                 backgroundColor: '#FFFBEB',
                 border: '1px solid #FDE68A',
                 color: '#92400E',
-                fontSize: '13px',
+                fontSize: '15px',
               }}
             >
               <strong>Demonstration result:</strong> The extraction API is currently unreachable, so
@@ -1130,7 +1165,7 @@ export function StudioPage() {
               style={{
                 display: 'inline-flex',
                 borderRadius: '8px',
-                border: '1px solid #CBD5E1',
+                border: `1px solid ${theme.border}`,
                 overflow: 'hidden',
               }}
             >
@@ -1145,8 +1180,8 @@ export function StudioPage() {
                 style={{
                   padding: '8px 14px',
                   border: 'none',
-                  backgroundColor: viewMode === 'assisted' ? '#155EEF' : '#F8FAFC',
-                  color: viewMode === 'assisted' ? '#FFFFFF' : '#334155',
+                  backgroundColor: viewMode === 'assisted' ? theme.focus : theme.surface,
+                  color: viewMode === 'assisted' ? theme.onFocus : theme.text,
                   fontWeight: 700,
                   cursor: 'pointer',
                 }}
@@ -1164,8 +1199,8 @@ export function StudioPage() {
                 style={{
                   padding: '8px 14px',
                   border: 'none',
-                  backgroundColor: viewMode === 'literal' ? '#155EEF' : '#F8FAFC',
-                  color: viewMode === 'literal' ? '#FFFFFF' : '#334155',
+                  backgroundColor: viewMode === 'literal' ? theme.focus : theme.surface,
+                  color: viewMode === 'literal' ? theme.onFocus : theme.text,
                   fontWeight: 700,
                   cursor: 'pointer',
                 }}
@@ -1176,7 +1211,7 @@ export function StudioPage() {
 
             {reviewableSpans.length > 0 ? (
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                <span style={{ fontSize: '13px', color: '#475569', fontWeight: 500 }}>
+                <span style={{ fontSize: '15px', color: theme.mutedText, fontWeight: 500 }}>
                   {suggestedActiveCount} / {reviewableSpans.length} suggested words active
                 </span>
                 {currentPageReviewableSpans.length > 0 && (
@@ -1190,8 +1225,8 @@ export function StudioPage() {
                     style={{
                       padding: '6px 10px',
                       borderRadius: '6px',
-                      border: '1px solid #155EEF',
-                      backgroundColor: '#FFFFFF',
+                      border: `1px solid ${theme.focus}`,
+                      backgroundColor: theme.surfaceElevated,
                       color: '#155EEF',
                       fontSize: '12px',
                       fontWeight: 700,
@@ -1237,11 +1272,11 @@ export function StudioPage() {
                 </button>
               </div>
             ) : (
-              <span style={{ fontSize: '13px', color: '#475569' }}>No suggested changes.</span>
+              <span style={{ fontSize: '15px', color: theme.mutedText }}>No suggested changes.</span>
             )}
           </div>
 
-          <p style={{ fontSize: '13px', color: '#475569', marginBottom: '14px' }}>
+          <p style={{ fontSize: '15px', color: theme.mutedText, marginBottom: '14px' }}>
             Assisted reading includes suggested words. You can review or keep the transcription.
           </p>
 
@@ -1254,9 +1289,9 @@ export function StudioPage() {
                 marginBottom: '16px',
                 padding: '14px 16px',
                 borderRadius: '8px',
-                backgroundColor: '#F8FAFC',
-                border: '2px solid #155EEF',
-                color: '#0F172A',
+                backgroundColor: theme.surface,
+                border: `2px solid ${theme.focus}`,
+                color: theme.text,
               }}
             >
               <div
@@ -1277,14 +1312,15 @@ export function StudioPage() {
                       fontWeight: 700,
                       padding: '2px 8px',
                       borderRadius: '999px',
-                      backgroundColor: '#E2E8F0',
-                      color: '#334155',
+                      backgroundColor: theme.surface,
+                      border: `1px solid ${theme.borderSubtle}`,
+                      color: theme.text,
                     }}
                   >
                     {formatCorrectionKind(activeReviewEntry.span.correctionKind)}
                   </span>
                   {activePositionInPageReview >= 0 && (
-                    <span style={{ fontSize: '12px', color: '#475569' }}>
+                    <span style={{ fontSize: '12px', color: theme.mutedText }}>
                       Suggestion {activePositionInPageReview + 1} of{' '}
                       {currentPageReviewableSpans.length} on this page
                     </span>
@@ -1297,9 +1333,9 @@ export function StudioPage() {
                   style={{
                     padding: '4px 10px',
                     borderRadius: '6px',
-                    border: '1px solid #CBD5E1',
-                    backgroundColor: '#FFFFFF',
-                    color: '#0F172A',
+                    border: `1px solid ${theme.border}`,
+                    backgroundColor: theme.surfaceElevated,
+                    color: theme.text,
                     fontSize: '12px',
                     fontWeight: 600,
                     cursor: 'pointer',
@@ -1332,7 +1368,7 @@ export function StudioPage() {
                 </code>
               </div>
 
-              <div style={{ fontSize: '12px', color: '#475569', marginBottom: '10px' }}>
+              <div style={{ fontSize: '12px', color: theme.mutedText, marginBottom: '10px' }}>
                 Written means the machine transcription here; check the image if it seems different.
                 Current choice:{' '}
                 <strong>
@@ -1355,7 +1391,7 @@ export function StudioPage() {
                     border: 'none',
                     backgroundColor: '#155EEF',
                     color: '#FFFFFF',
-                    fontSize: '13px',
+                    fontSize: '15px',
                     fontWeight: 600,
                     cursor: 'pointer',
                   }}
@@ -1371,7 +1407,7 @@ export function StudioPage() {
                     border: '1px solid #D97706',
                     backgroundColor: '#FFFBEB',
                     color: '#92400E',
-                    fontSize: '13px',
+                    fontSize: '15px',
                     fontWeight: 600,
                     cursor: 'pointer',
                   }}
@@ -1385,16 +1421,16 @@ export function StudioPage() {
                   style={{
                     padding: '7px 12px',
                     borderRadius: '6px',
-                    border: '1px solid #CBD5E1',
+                    border: `1px solid ${theme.border}`,
                     backgroundColor:
                       getEffectiveDecision(activeReviewEntry.idx) === 'unreviewed'
-                        ? '#F1F5F9'
-                        : '#FFFFFF',
+                        ? theme.surface
+                        : theme.surfaceElevated,
                     color:
                       getEffectiveDecision(activeReviewEntry.idx) === 'unreviewed'
                         ? '#94A3B8'
-                        : '#0F172A',
-                    fontSize: '13px',
+                        : theme.text,
+                    fontSize: '15px',
                     fontWeight: 600,
                     cursor:
                       getEffectiveDecision(activeReviewEntry.idx) === 'unreviewed'
@@ -1420,10 +1456,10 @@ export function StudioPage() {
                       style={{
                         padding: '7px 10px',
                         borderRadius: '6px',
-                        border: '1px solid #CBD5E1',
+                        border: `1px solid ${theme.border}`,
                         backgroundColor:
-                          activePositionInPageReview <= 0 ? '#F1F5F9' : '#FFFFFF',
-                        color: activePositionInPageReview <= 0 ? '#94A3B8' : '#0F172A',
+                          activePositionInPageReview <= 0 ? theme.surface : theme.surfaceElevated,
+                        color: activePositionInPageReview <= 0 ? '#94A3B8' : theme.text,
                         fontSize: '12px',
                         fontWeight: 600,
                         cursor: activePositionInPageReview <= 0 ? 'not-allowed' : 'pointer',
@@ -1450,15 +1486,15 @@ export function StudioPage() {
                       style={{
                         padding: '7px 10px',
                         borderRadius: '6px',
-                        border: '1px solid #CBD5E1',
+                        border: `1px solid ${theme.border}`,
                         backgroundColor:
                           activePositionInPageReview >= currentPageReviewableSpans.length - 1
-                            ? '#F1F5F9'
-                            : '#FFFFFF',
+                            ? theme.surface
+                            : theme.surfaceElevated,
                         color:
                           activePositionInPageReview >= currentPageReviewableSpans.length - 1
                             ? '#94A3B8'
-                            : '#0F172A',
+                            : theme.text,
                         fontSize: '12px',
                         fontWeight: 600,
                         cursor:
@@ -1475,16 +1511,17 @@ export function StudioPage() {
             </div>
           )}
 
-          {/* Reading text with interactive word-diff chips */}
+          {/* Reading text with accessible dotted-underline suggestion markers */}
           <div
+            className="reading-measure"
             style={{
               padding: '24px',
               borderRadius: '8px',
-              backgroundColor: '#FFFDF5',
-              border: '1px solid #E5E0D8',
+              backgroundColor: theme.background,
+              border: `1px solid ${theme.border}`,
               fontSize: '18px',
               lineHeight: 1.85,
-              color: '#111827',
+              color: theme.text,
               minHeight: '140px',
               whiteSpace: 'pre-wrap',
             }}
@@ -1493,7 +1530,7 @@ export function StudioPage() {
           </div>
 
           {currentPageReviewableSpans.length > 0 && (
-            <div style={{ marginTop: '8px', fontSize: '12px', color: '#475569' }}>
+            <div style={{ marginTop: '8px', fontSize: '12px', color: theme.mutedText }}>
               Tip: Select any underlined word chip above to compare the literal transcription with
               the suggested reading.
             </div>
@@ -1504,7 +1541,7 @@ export function StudioPage() {
             style={{
               marginTop: '20px',
               paddingTop: '16px',
-              borderTop: '1px solid #E2E8F0',
+              borderTop: `1px solid ${theme.borderSubtle}`,
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'center',
@@ -1525,16 +1562,16 @@ export function StudioPage() {
                     style={{
                       padding: '7px 12px',
                       borderRadius: '6px',
-                      border: '1px solid #CBD5E1',
-                      backgroundColor: currentPageIdx === 0 ? '#F1F5F9' : '#FFFFFF',
-                      color: currentPageIdx === 0 ? '#94A3B8' : '#0F172A',
+                      border: `1px solid ${theme.border}`,
+                      backgroundColor: currentPageIdx === 0 ? theme.surface : theme.surfaceElevated,
+                      color: currentPageIdx === 0 ? '#94A3B8' : theme.text,
                       fontWeight: 600,
                       cursor: currentPageIdx === 0 ? 'not-allowed' : 'pointer',
                     }}
                   >
                     ← Previous page
                   </button>
-                  <span style={{ fontSize: '14px', fontWeight: 600, color: '#0F172A' }}>
+                  <span style={{ fontSize: '14px', fontWeight: 600, color: theme.text }}>
                     Page {currentPageIdx + 1} of {result.pages.length}
                   </span>
                   <button
@@ -1544,11 +1581,11 @@ export function StudioPage() {
                     style={{
                       padding: '7px 12px',
                       borderRadius: '6px',
-                      border: '1px solid #CBD5E1',
+                      border: `1px solid ${theme.border}`,
                       backgroundColor:
-                        currentPageIdx >= result.pages.length - 1 ? '#F1F5F9' : '#FFFFFF',
+                        currentPageIdx >= result.pages.length - 1 ? theme.surface : theme.surfaceElevated,
                       color:
-                        currentPageIdx >= result.pages.length - 1 ? '#94A3B8' : '#0F172A',
+                        currentPageIdx >= result.pages.length - 1 ? '#94A3B8' : theme.text,
                       fontWeight: 600,
                       cursor:
                         currentPageIdx >= result.pages.length - 1 ? 'not-allowed' : 'pointer',
@@ -1559,7 +1596,7 @@ export function StudioPage() {
 
                   {result.pages.length > 2 && (
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <label htmlFor="studio-page-jump" style={{ fontSize: '13px', color: '#475569' }}>
+                      <label htmlFor="studio-page-jump" style={{ fontSize: '15px', color: theme.mutedText }}>
                         Go to:
                       </label>
                       <input
@@ -1579,9 +1616,9 @@ export function StudioPage() {
                           width: '60px',
                           padding: '6px 8px',
                           borderRadius: '6px',
-                          border: '1px solid #CBD5E1',
-                          backgroundColor: '#FFFFFF',
-                          color: '#0F172A',
+                          border: `1px solid ${theme.border}`,
+                          backgroundColor: theme.surfaceElevated,
+                          color: theme.text,
                         }}
                       />
                       <button
@@ -1590,9 +1627,9 @@ export function StudioPage() {
                         style={{
                           padding: '6px 10px',
                           borderRadius: '6px',
-                          border: '1px solid #CBD5E1',
-                          backgroundColor: '#F8FAFC',
-                          color: '#0F172A',
+                          border: `1px solid ${theme.border}`,
+                          backgroundColor: theme.surface,
+                          color: theme.text,
                           fontWeight: 600,
                           cursor: 'pointer',
                         }}
@@ -1603,7 +1640,7 @@ export function StudioPage() {
                   )}
                 </>
               ) : (
-                <span style={{ fontSize: '14px', fontWeight: 600, color: '#0F172A' }}>
+                <span style={{ fontSize: '14px', fontWeight: 600, color: theme.text }}>
                   Page 1 of 1
                 </span>
               )}
@@ -1613,8 +1650,8 @@ export function StudioPage() {
               {result.pages.length > 1 && (
                 <label
                   style={{
-                    fontSize: '13px',
-                    color: '#334155',
+                    fontSize: '15px',
+                    color: theme.text,
                     display: 'flex',
                     alignItems: 'center',
                     gap: '6px',
@@ -1635,6 +1672,9 @@ export function StudioPage() {
                 disabled={!hasExtractedText}
                 onClick={handleOpenInReader}
                 style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px',
                   padding: '11px 18px',
                   borderRadius: '6px',
                   border: 'none',
@@ -1645,13 +1685,14 @@ export function StudioPage() {
                   cursor: hasExtractedText ? 'pointer' : 'not-allowed',
                 }}
               >
+                <Icon name="read" size={18} />
                 Open in Dyslexia Reader →
               </button>
             </div>
           </div>
 
           {pageJumpError && (
-            <div role="alert" style={{ marginTop: '8px', fontSize: '13px', color: '#991B1B' }}>
+            <div role="alert" style={{ marginTop: '8px', fontSize: '15px', color: '#991B1B' }}>
               {pageJumpError}
             </div>
           )}

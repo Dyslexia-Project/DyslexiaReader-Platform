@@ -37,7 +37,7 @@ logger = logging.getLogger("ml_service")
 _ENGINE_BY_MODEL: dict[RequestedModel, ExtractionEngine] = {
     "trocr": "trocr-onnx",
     "crnn": "crnn-bilstm-ctc",
-    "ppocrv6": "crnn-bilstm-ctc",
+    "ppocrv6": "ppocrv6-onnx",
 }
 
 # Type of the page-preprocessing callable: raw image bytes -> ordered line crops.
@@ -184,6 +184,7 @@ class HandwritingService:
             page = ExtractedPage(
                 pageNumber=1,
                 text=result.reconstructed_text,
+                rawText=result.raw_text,
                 confidence=result.overall_confidence,
             )
             return DocumentExtractResponse(

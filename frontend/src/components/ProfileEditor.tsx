@@ -29,14 +29,16 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
     });
   };
 
+  const theme = COLOR_THEME_PALETTES[profile.theme];
+
   const selectStyle = {
     width: '100%',
     padding: '8px 10px',
     marginTop: '4px',
     borderRadius: '6px',
-    border: '1px solid #CBD5E1',
-    backgroundColor: '#FFFFFF',
-    color: '#0F172A',
+    border: `1px solid ${theme.border}`,
+    backgroundColor: theme.surfaceElevated,
+    color: theme.text,
     fontSize: '14px',
   } as const;
 
@@ -44,22 +46,22 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
     <div
       style={{
         padding: '20px',
-        border: '1px solid #CBD5E1',
+        border: `1px solid ${theme.border}`,
         borderRadius: '10px',
-        backgroundColor: '#FFFFFF',
-        color: '#0F172A',
+        backgroundColor: theme.surface,
+        color: theme.text,
         maxWidth: '380px',
         width: '100%',
         boxSizing: 'border-box',
         textAlign: 'left',
       }}
     >
-      <h2 style={{ marginTop: 0, marginBottom: '14px', color: '#0F172A' }}>
+      <h2 style={{ marginTop: 0, marginBottom: '14px', color: theme.text }}>
         Reading Profile Editor
       </h2>
 
       <div style={{ marginBottom: '14px' }}>
-        <label htmlFor="font-family-select" style={{ fontSize: '14px', color: '#0F172A' }}>
+        <label htmlFor="font-family-select" style={{ fontSize: '14px', color: theme.text }}>
           <b>Font Family:</b>
         </label>
         <select
@@ -75,7 +77,7 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
       </div>
 
       <div style={{ marginBottom: '14px' }}>
-        <label htmlFor="font-size-range" style={{ fontSize: '14px', color: '#0F172A' }}>
+        <label htmlFor="font-size-range" style={{ fontSize: '14px', color: theme.text }}>
           <b>Font Size:</b> {profile.fontSizePt}pt
         </label>
         <input
@@ -91,7 +93,7 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
       </div>
 
       <div style={{ marginBottom: '14px' }}>
-        <label htmlFor="letter-spacing-range" style={{ fontSize: '14px', color: '#0F172A' }}>
+        <label htmlFor="letter-spacing-range" style={{ fontSize: '14px', color: theme.text }}>
           <b>Letter Spacing:</b> {profile.letterSpacingEm.toFixed(2)}em
         </label>
         <input
@@ -107,7 +109,7 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
       </div>
 
       <div style={{ marginBottom: '14px' }}>
-        <label htmlFor="word-spacing-range" style={{ fontSize: '14px', color: '#0F172A' }}>
+        <label htmlFor="word-spacing-range" style={{ fontSize: '14px', color: theme.text }}>
           <b>Word Spacing:</b> {profile.wordSpacingEm.toFixed(2)}em
         </label>
         <input
@@ -123,7 +125,7 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
       </div>
 
       <div style={{ marginBottom: '14px' }}>
-        <label htmlFor="line-height-range" style={{ fontSize: '14px', color: '#0F172A' }}>
+        <label htmlFor="line-height-range" style={{ fontSize: '14px', color: theme.text }}>
           <b>Line Height:</b> {profile.lineHeight.toFixed(1)}
         </label>
         <input
@@ -140,10 +142,10 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
 
       <div style={{ marginBottom: '14px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-          <label htmlFor="line-width-range" style={{ fontSize: '14px', color: '#0F172A' }}>
+          <label htmlFor="line-width-range" style={{ fontSize: '14px', color: theme.text }}>
             <b>Line Width:</b> {profile.lineWidthCh}ch
           </label>
-          <span style={{ fontSize: '12px', color: '#475569' }}>Optimal: 45–65ch</span>
+          <span style={{ fontSize: '12px', color: theme.mutedText }}>Optimal: 45–65ch</span>
         </div>
         <input
           id="line-width-range"
@@ -158,7 +160,7 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
       </div>
 
       <div style={{ marginBottom: '14px' }}>
-        <label htmlFor="theme-select" style={{ fontSize: '14px', color: '#0F172A' }}>
+        <label htmlFor="theme-select" style={{ fontSize: '14px', color: theme.text }}>
           <b>Color Theme:</b>
         </label>
         <select
@@ -175,12 +177,12 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
         </select>
       </div>
 
-      <hr style={{ margin: '18px 0', border: 'none', borderTop: '1px solid #E2E8F0' }} />
-      <h3 style={{ marginTop: 0, marginBottom: '12px', color: '#0F172A' }}>
+      <hr style={{ margin: '18px 0', border: 'none', borderTop: `1px solid ${theme.borderSubtle}` }} />
+      <h3 style={{ marginTop: 0, marginBottom: '12px', color: theme.text }}>
         Interactive Reading Aids
       </h3>
 
-      <div style={{ marginBottom: '10px', fontSize: '14px', color: '#1E293B' }}>
+      <div style={{ marginBottom: '10px', fontSize: '14px', color: theme.text }}>
         <label style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px' }}>
           <input
             type="checkbox"
@@ -193,7 +195,7 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
         </label>
       </div>
 
-      <div style={{ marginBottom: '10px', fontSize: '14px', color: '#1E293B' }}>
+      <div style={{ marginBottom: '10px', fontSize: '14px', color: theme.text }}>
         <label style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px' }}>
           <input
             type="checkbox"
@@ -206,7 +208,7 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
         </label>
       </div>
 
-      <div style={{ marginBottom: '10px', fontSize: '14px', color: '#1E293B' }}>
+      <div style={{ marginBottom: '10px', fontSize: '14px', color: theme.text }}>
         <label style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px' }}>
           <input
             type="checkbox"
@@ -219,7 +221,7 @@ export const ProfileEditor: React.FC<ProfileEditorProps> = ({
         </label>
       </div>
 
-      <div style={{ marginBottom: '4px', fontSize: '14px', color: '#1E293B' }}>
+      <div style={{ marginBottom: '4px', fontSize: '14px', color: theme.text }}>
         <label style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px' }}>
           <input
             type="checkbox"

@@ -49,7 +49,7 @@ def _read_lexicon_text(name: str) -> str:
 # `uv run --no-project --with wordfreq==3.1.1 python training/build_lexicons.py`).
 _EXPECTED_LEXICON_SHA256 = {
     "en_core.txt": "06ed16155ca148ec9cca55d797def9f5b2f2ce38ac116cfbb5579847fb32d99a",
-    "ro_core.txt": "57714b6077169e00ec037cda4b5995622214c4f9169227c2ea49b6f17fda4b70",
+    "ro_core.txt": "a7b55432fc2229202c4104e03fbcceec855066618e2eabd6a5e48031d4cb0542",
 }
 
 
@@ -126,6 +126,17 @@ def test_curated_words_preserved_across_expansion() -> None:
         assert word in ro
 
 
+def test_valid_romanian_inflections_kept_in_lexicon() -> None:
+    # Review 1.2 fix: valid accented inflections must stay in ro_core.txt (they were
+    # previously dropped for colliding with a curated word's ASCII-stripped form), while
+    # their bare-ASCII non-word twins stay OUT so diacritic restoration still fires.
+    ro = lexicon_for("ro-RO")
+    for word in ("școala", "română", "românească", "cartea", "carte"):
+        assert word in ro, f"valid Romanian inflection missing from lexicon: {word!r}"
+    for bare in ("scoala", "romana", "carteaa"):
+        assert bare not in ro, f"bare-ASCII non-word wrongly present: {bare!r}"
+
+
 # --------------------------------------------------------------------------------------
 # Fast lookup: < 2 ms/token worst case over the 20k lexicon.
 # --------------------------------------------------------------------------------------
@@ -136,6 +147,10 @@ def test_lookup_is_fast() -> None:
     # measure steady-state query time, not one-off index build or interpreter warm-up.
     _delete_index("en-US")
     _delete_index("ro-RO")
+    from ml_core.candidate_generator import _phonetic_index
+
+    _phonetic_index("en-US")
+    _phonetic_index("ro-RO")
     for literal, language in (("warmup", "en-US"), ("warmup", "ro-RO")):
         generate_candidates(literal, language=language, confidence=0.5)
 
@@ -208,6 +223,31 @@ def test_english_homophone_peer_her_includes_hair() -> None:
     # The curated {her, hair, hear, here} set surfaces as flagged real-word peers.
     assert "hair" in peers
     assert {"hair", "hear", "here"} <= peers
+
+
+@pytest.mark.parametrize(
+    ("literal", "expected"),
+    [
+        ("nolij", "knowledge"),  # silent k + j-for-dge, resolved via the phonetic index
+        ("sckool", "school"),
+        ("fone", "phone"),
+    ],
+)
+def test_english_phonetic_index_resolves_multi_edit_spellings(
+    literal: str, expected: str
+) -> None:
+    assert expected in _candidate_words(literal, "en-US")
+
+
+def test_phonetic_index_is_cached_per_language() -> None:
+    from ml_core.candidate_generator import _phonetic_index
+
+    first = _phonetic_index("en-US")
+    assert _phonetic_index("en-US") is first  # lru_cache returns the same object
+    # Buckets group words sharing a key (e.g. knowledge is reachable from its key).
+    from ml_core.candidate_generator import _en_phonetic_key
+
+    assert "knowledge" in first.get(_en_phonetic_key("knowledge"), ())
 
 
 # --------------------------------------------------------------------------------------

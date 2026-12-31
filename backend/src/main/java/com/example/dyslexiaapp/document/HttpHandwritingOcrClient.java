@@ -19,10 +19,25 @@ public class HttpHandwritingOcrClient implements HandwritingOcrClient {
 
     @Override
     public Optional<OcrResult> recognizePng(byte[] pngBytes, String model, String language, String sourceType) throws IOException {
+        return recognizeImage(pngBytes, model, language, sourceType, MediaType.IMAGE_PNG_VALUE, "scanned-page.png");
+    }
+
+    @Override
+    public Optional<OcrResult> recognizeImage(byte[] imageBytes, String model, String language,
+            String sourceType, String mediaType, String filename) throws IOException {
+        final String resolvedFilename = (filename == null || filename.isBlank()) ? "scanned-page.png" : filename;
+        MediaType contentType;
+        try {
+            contentType = (mediaType == null || mediaType.isBlank())
+                    ? MediaType.IMAGE_PNG
+                    : MediaType.parseMediaType(mediaType);
+        } catch (RuntimeException ex) {
+            contentType = MediaType.IMAGE_PNG;
+        }
         MultipartBodyBuilder parts = new MultipartBodyBuilder();
-        parts.part("file", new ByteArrayResource(pngBytes) {
-            @Override public String getFilename() { return "scanned-page.png"; }
-        }).contentType(MediaType.IMAGE_PNG);
+        parts.part("file", new ByteArrayResource(imageBytes) {
+            @Override public String getFilename() { return resolvedFilename; }
+        }).contentType(contentType);
         parts.part("model", model);
         parts.part("language", language);
         parts.part("source_type", sourceType);

@@ -26,11 +26,22 @@ export interface PresetSummary {
 
 export interface ThemePalette {
   label: string;
+  /** Primary canvas / reading-sheet background. */
   background: string;
+  /** Primary ink color (WCAG AAA against background). */
   text: string;
+  /** Muted ink for secondary / helper text (still WCAG AA+). */
+  mutedText: string;
+  /** Panel / card surface (never pure #FFFFFF). */
   surface: string;
+  /** Elevated nested surface (inputs, chips). */
+  surfaceElevated: string;
   border: string;
+  /** Subtle, low-emphasis border for quiet separators. */
+  borderSubtle: string;
   focus: string;
+  /** Readable ink to place on top of the focus / accent color. */
+  onFocus: string;
   sentenceHighlight: string;
   wordHighlightBorder: string;
   rulerHighlight: string;
@@ -39,11 +50,15 @@ export interface ThemePalette {
 export const COLOR_THEME_PALETTES: Record<ColorTheme, ThemePalette> = {
   'warm-cream': {
     label: 'Warm Cream (Recommended)',
-    background: '#FFFDD0',
-    text: '#111111',
-    surface: '#FFF8E7',
-    border: '#70644D',
+    background: '#FFF8E7',
+    text: '#1C1915',
+    mutedText: '#574E40',
+    surface: '#F5EEDB',
+    surfaceElevated: '#FFFDD0',
+    border: '#C8BC9F',
+    borderSubtle: '#E4DAC2',
     focus: '#155EEF',
+    onFocus: '#FFFFFF',
     sentenceHighlight: '#DCEBFF',
     wordHighlightBorder: '#155EEF',
     rulerHighlight: '#E4E9B4',
@@ -52,9 +67,13 @@ export const COLOR_THEME_PALETTES: Record<ColorTheme, ThemePalette> = {
     label: 'Sepia',
     background: '#F4ECD8',
     text: '#3B3026',
+    mutedText: '#5C4E3D',
     surface: '#EDE1C8',
+    surfaceElevated: '#F7F0DF',
     border: '#75634F',
+    borderSubtle: '#C9B99E',
     focus: '#174EA6',
+    onFocus: '#FFFFFF',
     sentenceHighlight: '#D9E7ED',
     wordHighlightBorder: '#174EA6',
     rulerHighlight: '#E1D7B9',
@@ -63,14 +82,31 @@ export const COLOR_THEME_PALETTES: Record<ColorTheme, ThemePalette> = {
     label: 'Dark High Contrast',
     background: '#121212',
     text: '#F5F5F5',
-    surface: '#242424',
-    border: '#A0A0A0',
+    mutedText: '#C4C4C4',
+    surface: '#1E1E1E',
+    surfaceElevated: '#242424',
+    border: '#6E6E6E',
+    borderSubtle: '#3A3A3A',
     focus: '#FFD166',
+    onFocus: '#121212',
     sentenceHighlight: '#263B53',
     wordHighlightBorder: '#FFD166',
-    rulerHighlight: '#333D2B',
+    rulerHighlight: '#2D3827',
   },
 };
+
+/** Resolve a ReadingProfile font family to a dyslexia-friendly CSS font stack. */
+export function getFontFamilyCSS(font: FontFamily): string {
+  switch (font) {
+    case 'OpenDyslexic':
+      return '"OpenDyslexic", "OpenDyslexicRegular", "Lexend", "Atkinson Hyperlegible", sans-serif';
+    case 'Atkinson Hyperlegible':
+      return '"Atkinson Hyperlegible", "Lexend", sans-serif';
+    case 'Lexend':
+    default:
+      return '"Lexend", "Atkinson Hyperlegible", sans-serif';
+  }
+}
 
 export const DEFAULT_PROFILE: ReadingProfile = {
   schemaVersion: 1,
@@ -190,4 +226,26 @@ export function toCanonicalProfile(raw: unknown): ReadingProfile {
           : DEFAULT_PROFILE.aids.bimodalHighlighting,
     },
   };
+}
+
+const ACTIVE_PROFILE_STORAGE_KEY = 'reading_profile_active';
+
+/** Read the user's active reading profile from local storage (falls back to default). */
+export function loadActiveProfile(): ReadingProfile {
+  try {
+    const stored = localStorage.getItem(ACTIVE_PROFILE_STORAGE_KEY);
+    if (!stored) return DEFAULT_PROFILE;
+    return toCanonicalProfile(JSON.parse(stored));
+  } catch {
+    return DEFAULT_PROFILE;
+  }
+}
+
+/** Persist the user's active reading profile to local storage so the whole app shares it. */
+export function saveActiveProfile(profile: ReadingProfile): void {
+  try {
+    localStorage.setItem(ACTIVE_PROFILE_STORAGE_KEY, JSON.stringify(toCanonicalProfile(profile)));
+  } catch {
+    // Ignore storage errors in private/restricted browser modes.
+  }
 }

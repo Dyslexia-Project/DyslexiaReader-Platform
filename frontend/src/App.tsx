@@ -1,5 +1,7 @@
 import { BrowserRouter, Routes, Route, Navigate, NavLink } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { ProfileProvider, useProfile } from './context/ProfileContext';
+import { Icon } from './components/Icon';
 import { PlaygroundPage } from './pages/PlaygroundPage';
 import { StudioPage } from './pages/StudioPage';
 import { LoginPage } from './pages/LoginPage';
@@ -9,14 +11,19 @@ import { AccountPage } from './pages/AccountPage';
 
 function Navbar() {
   const { isAuthenticated, user, logout } = useAuth();
+  const { theme, fontFamilyCSS } = useProfile();
 
   const linkStyle = ({ isActive }: { isActive: boolean }) => ({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '6px',
     padding: '8px 14px',
-    borderRadius: '6px',
+    borderRadius: '10px',
     textDecoration: 'none',
+    fontSize: '15px',
     fontWeight: isActive ? 700 : 500,
-    backgroundColor: isActive ? '#DBEAFE' : 'transparent',
-    color: isActive ? '#1E3A8A' : '#1F2937',
+    backgroundColor: isActive ? theme.focus : 'transparent',
+    color: isActive ? theme.onFocus : theme.text,
   });
 
   return (
@@ -29,22 +36,26 @@ function Navbar() {
         flexWrap: 'wrap',
         gap: '12px',
         padding: '12px 24px',
-        borderBottom: '1px solid #E2E8F0',
-        backgroundColor: '#FFFFFF',
-        fontFamily: 'system-ui, sans-serif',
+        borderBottom: `1px solid ${theme.border}`,
+        backgroundColor: theme.surface,
+        color: theme.text,
+        fontFamily: fontFamilyCSS,
       }}
     >
       <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-        <strong style={{ marginRight: '12px', fontSize: '18px', color: '#0F172A' }}>
+        <strong style={{ marginRight: '12px', fontSize: '18px', color: theme.text }}>
           DyslexiaReader
         </strong>
         <NavLink to="/playground" style={linkStyle}>
-          Reader Playground
+          <Icon name="read" size={18} />
+          Reader
         </NavLink>
         <NavLink to="/studio" style={linkStyle}>
+          <Icon name="upload" size={18} />
           Upload Studio
         </NavLink>
         <NavLink to="/account" style={linkStyle}>
+          <Icon name="settings" size={18} />
           Devices &amp; Quota
         </NavLink>
       </div>
@@ -52,19 +63,20 @@ function Navbar() {
       <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
         {isAuthenticated ? (
           <>
-            <span style={{ fontSize: '14px', color: '#334155', fontWeight: 500 }}>
+            <span style={{ fontSize: '15px', color: theme.mutedText, fontWeight: 500 }}>
               {user?.email}
             </span>
             <button
               type="button"
               onClick={logout}
               style={{
-                padding: '6px 12px',
-                borderRadius: '6px',
-                border: '1px solid #CBD5E1',
-                backgroundColor: '#F8FAFC',
-                color: '#0F172A',
+                padding: '8px 14px',
+                borderRadius: '10px',
+                border: `1px solid ${theme.border}`,
+                backgroundColor: theme.surfaceElevated,
+                color: theme.text,
                 fontWeight: 600,
+                fontSize: '15px',
                 cursor: 'pointer',
               }}
             >
@@ -86,24 +98,35 @@ function Navbar() {
   );
 }
 
+function AppShell() {
+  const { theme, fontFamilyCSS } = useProfile();
+  return (
+    <div style={{ backgroundColor: theme.background, color: theme.text, fontFamily: fontFamilyCSS, flex: 1 }}>
+      <Navbar />
+      <main>
+        <Routes>
+          <Route path="/" element={<Navigate to="/playground" replace />} />
+          <Route path="/playground" element={<PlaygroundPage />} />
+          <Route path="/studio" element={<StudioPage />} />
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/register" element={<RegisterPage />} />
+          <Route path="/oauth/consent" element={<PkceConsentPage />} />
+          <Route path="/account" element={<AccountPage />} />
+          <Route path="*" element={<Navigate to="/playground" replace />} />
+        </Routes>
+      </main>
+    </div>
+  );
+}
+
 export function App() {
   return (
     <AuthProvider>
-      <BrowserRouter>
-        <Navbar />
-        <main>
-          <Routes>
-            <Route path="/" element={<Navigate to="/playground" replace />} />
-            <Route path="/playground" element={<PlaygroundPage />} />
-            <Route path="/studio" element={<StudioPage />} />
-            <Route path="/login" element={<LoginPage />} />
-            <Route path="/register" element={<RegisterPage />} />
-            <Route path="/oauth/consent" element={<PkceConsentPage />} />
-            <Route path="/account" element={<AccountPage />} />
-            <Route path="*" element={<Navigate to="/playground" replace />} />
-          </Routes>
-        </main>
-      </BrowserRouter>
+      <ProfileProvider>
+        <BrowserRouter>
+          <AppShell />
+        </BrowserRouter>
+      </ProfileProvider>
     </AuthProvider>
   );
 }

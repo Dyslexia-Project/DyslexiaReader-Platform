@@ -284,6 +284,65 @@ class SpeechSynthesisServiceTest {
     }
 
     @Test
+    @DisplayName("Speech-mark offsets stay accurate under differing leading and internal whitespace")
+    void testWhitespaceOffsetAccuracy() {
+        String voiceId = "en-US-Neural2-F";
+        double speed = 1.0;
+
+        // Two inputs that normalize to the same words but differ in leading/internal whitespace.
+        String a = "Hello world";
+        String b = "   Hello    world";
+
+        GoogleCloudTtsClient.SynthesisResult mockResult = new GoogleCloudTtsClient.SynthesisResult(
+                "dGVzdEF1ZGlv",
+                "audio/mpeg",
+                List.of(
+                        new SsmlMarkBuilder.Timepoint("w_0", 0.0),
+                        new SsmlMarkBuilder.Timepoint("w_1", 0.4)
+                ),
+                1000.0
+        );
+        when(client.synthesize(any(SsmlMarkBuilder.SsmlPlan.class), anyString(), anyString(), anyDouble()))
+                .thenReturn(mockResult);
+
+        // Distinct cache keys prove the cache is not keyed on normalized text.
+        assertThat(SpeechSynthesisService.computeCacheHash(a, voiceId, speed))
+                .isNotEqualTo(SpeechSynthesisService.computeCacheHash(b, voiceId, speed));
+
+        SpeechDtos.SynthesizeResponse respA = service.synthesize(
+                new SpeechDtos.SynthesizeRequest(a, voiceId, speed, "en-US"));
+        SpeechDtos.SynthesizeResponse respB = service.synthesize(
+                new SpeechDtos.SynthesizeRequest(b, voiceId, speed, "en-US"));
+
+        // Each word mark's [start,end) must select exactly that word from its OWN input string.
+        assertWordOffsetsMatchSource(respA, a);
+        assertWordOffsetsMatchSource(respB, b);
+
+        // Concretely: "world" sits at a different offset in each input, and both are correct.
+        assertThat(wordStart(respA, "world")).isEqualTo(a.indexOf("world"));
+        assertThat(wordStart(respB, "world")).isEqualTo(b.indexOf("world"));
+        assertThat(wordStart(respA, "world")).isNotEqualTo(wordStart(respB, "world"));
+    }
+
+    private static void assertWordOffsetsMatchSource(SpeechDtos.SynthesizeResponse resp, String source) {
+        for (SpeechDtos.SpeechMark mark : resp.speechMarks()) {
+            if ("word".equals(mark.type())) {
+                assertThat(source.substring(mark.start(), mark.end()))
+                        .as("word mark text must match its source offsets")
+                        .isEqualTo(mark.value());
+            }
+        }
+    }
+
+    private static int wordStart(SpeechDtos.SynthesizeResponse resp, String word) {
+        return resp.speechMarks().stream()
+                .filter(m -> "word".equals(m.type()) && word.equals(m.value()))
+                .findFirst()
+                .orElseThrow()
+                .start();
+    }
+
+    @Test
     @DisplayName("GoogleCloudTtsClient throws CloudTtsUnavailableException when apiKey is blank and demoMode=false")
     void testGoogleCloudTtsClientDemoModeDisabledThrowsException() {
         ObjectMapper objectMapper = new ObjectMapper();

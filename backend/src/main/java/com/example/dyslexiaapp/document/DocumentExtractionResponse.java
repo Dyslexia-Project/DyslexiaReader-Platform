@@ -1,5 +1,6 @@
 package com.example.dyslexiaapp.document;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.util.List;
@@ -8,7 +9,7 @@ import java.util.List;
 public record DocumentExtractionResponse(
         @Schema(allowableValues = {"1"}) int schemaVersion,
         @Schema(allowableValues = {"DIGITAL_PDF", "SCANNED_PDF", "DOCX", "PLAIN_TEXT", "PRINTED_IMAGE", "HANDWRITTEN_IMAGE"}) String sourceType,
-        @Schema(allowableValues = {"pdfbox-native", "poi-docx", "utf8-plain", "tesseract-printed", "trocr-onnx", "crnn-bilstm-ctc", "mock-fallback"}) String extractionEngine,
+        @Schema(allowableValues = {"pdfbox-native", "poi-docx", "utf8-plain", "tesseract-printed", "trocr-onnx", "crnn-bilstm-ctc", "ppocrv6-onnx", "mock-fallback"}) String extractionEngine,
         @Schema(allowableValues = {"en-US", "en-GB", "ro-RO", "bilingual-en-ro"}) String language,
         @Schema(minimum = "1", maximum = "500") int pageCount,
         String rawText,
@@ -23,7 +24,15 @@ public record DocumentExtractionResponse(
     public record ExtractedPage(
             @Schema(minimum = "1") int pageNumber,
             String text,
-            @Schema(minimum = "0.0", maximum = "1.0") double confidence) { }
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            @Schema(description = "Optional literal page text prior to dyslexia-aware post-correction.")
+            String rawText,
+            @Schema(minimum = "0.0", maximum = "1.0") double confidence) {
+
+        public ExtractedPage(int pageNumber, String text, double confidence) {
+            this(pageNumber, text, null, confidence);
+        }
+    }
 
     @Schema(name = "ReconstructedWordSpan", additionalProperties = Schema.AdditionalPropertiesValue.FALSE)
     public record ReconstructedWordSpan(

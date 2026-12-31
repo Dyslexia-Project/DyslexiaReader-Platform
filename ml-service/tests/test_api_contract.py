@@ -75,7 +75,7 @@ def _build_test_service(max_upload_bytes: int = 15 * 1024 * 1024) -> Handwriting
         recognizer_factories={
             "trocr": lambda _s: _StubRecognizer("trocr-onnx"),
             "crnn": lambda _s: _StubRecognizer("crnn-bilstm-ctc"),
-            "ppocrv6": lambda _s: _StubRecognizer("crnn-bilstm-ctc"),
+            "ppocrv6": lambda _s: _StubRecognizer("ppocrv6-onnx"),
         },
     )
 
@@ -182,7 +182,7 @@ def test_ppocrv6_romanian_conforms_to_contract(client: TestClient, contract_sche
     body = resp.json()
     validate(instance=body, schema=contract_schema)
     assert body["language"] == "ro-RO"
-    assert body["extractionEngine"] == "crnn-bilstm-ctc"
+    assert body["extractionEngine"] == "ppocrv6-onnx"
 
 
 # --------------------------------------------------------------------------------------

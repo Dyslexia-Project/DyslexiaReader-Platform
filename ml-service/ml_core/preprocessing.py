@@ -17,10 +17,28 @@ class LineCrop:
     line_index: int
 
 
+# Explicit pixel-bomb guard (mirrors the Java backend's 25 MP cap). A page above this
+# size would make ``remove_shadows()`` dilation/CLAHE allocate roughly a gigabyte of RAM,
+# so it is rejected before any RGB/NumPy conversion rather than relying on Pillow's much
+# larger ~89 MP default DecompressionBomb limit.
+MAX_IMAGE_PIXELS = 25_000_000
+
+
 def decode_image(image_bytes: bytes) -> np.ndarray:
-    """Decode a page to BGR, applying its EXIF orientation and compositing alpha."""
+    """Decode a page to BGR, applying its EXIF orientation and compositing alpha.
+
+    Rejects images whose ``width * height`` exceeds :data:`MAX_IMAGE_PIXELS` with a
+    ``ValueError`` *before* converting to RGB/NumPy, so an oversized page cannot drive
+    ``remove_shadows()`` into a multi-hundred-megabyte allocation.
+    """
     try:
         with Image.open(BytesIO(image_bytes)) as source:
+            width, height = source.size
+            if width * height > MAX_IMAGE_PIXELS:
+                raise ValueError(
+                    f"image is {width}x{height} ({width * height} px); exceeds the "
+                    f"{MAX_IMAGE_PIXELS} px limit"
+                )
             oriented = ImageOps.exif_transpose(source)
             if "A" in oriented.getbands() or "transparency" in oriented.info:
                 rgba = oriented.convert("RGBA")
@@ -244,11 +262,18 @@ def segment_lines(cleaned_gray: np.ndarray) -> list[LineCrop]:
             bands.extend(_split_tall_band_by_valleys(mask, top, bottom))
         else:
             bands.append((top, bottom))
-    if len(bands) < 2:
+    # Keep tight single-line crops: only fall back to the full page when NO band was
+    # detected at all. A single detected band (e.g. a Desktop Handwriting Snip of one
+    # handwritten line) must produce its own tight bbox instead of the uncropped page,
+    # which would otherwise crush glyph height to a few pixels after HTR resizing.
+    if not bands:
         return fallback
 
     crops = []
     for index, (top, bottom) in enumerate(bands):
+        # Generous vertical padding (~25% of band height) so detached Romanian breves,
+        # circumflexes (ă/â/î) and commas below the baseline (ș/ț) are never clipped,
+        # clamped to the midpoints toward neighbouring bands so lines never overlap.
         padding = max(3, (bottom - top) // 4)
         previous = (bands[index - 1][1] + top) // 2 if index else 0
         following = (bottom + bands[index + 1][0]) // 2 if index + 1 < len(bands) else height

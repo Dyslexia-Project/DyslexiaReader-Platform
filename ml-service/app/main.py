@@ -82,7 +82,11 @@ def health(
     )
 
 
-@app.post("/ml/v1/handwriting/recognize", response_model=DocumentExtractResponse)
+@app.post(
+    "/ml/v1/handwriting/recognize",
+    response_model=DocumentExtractResponse,
+    response_model_exclude_none=True,
+)
 async def recognize(
     request: Request,
     file: UploadFile,

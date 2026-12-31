@@ -1,14 +1,21 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, useMemo, type MouseEvent, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ProfileEditor } from '../components/ProfileEditor';
+import { Icon } from '../components/Icon';
 import { useAuth } from '../context/AuthContext';
-import type { FontFamily, PresetSummary, ReadingProfile } from '../types/profile';
+import { useProfile } from '../context/ProfileContext';
+import type { PresetSummary } from '../types/profile';
 import {
   COLOR_THEME_PALETTES,
-  DEFAULT_PROFILE,
+  getFontFamilyCSS,
   OFFLINE_PRESETS,
   toCanonicalProfile,
 } from '../types/profile';
+import type {
+  DocumentExtractResponse,
+  ReaderImportState,
+  SpanDecision,
+} from '../types/document';
 import { exportProfileJson } from '../utils/exportProfile';
 import { applySyllableSplit, splitWordSyllables } from '../utils/textTransform';
 import {
@@ -82,20 +89,68 @@ function renderFormattedWord(word: string, syllableSplit: boolean, bionicReading
 const DEFAULT_SAMPLE_TEXT =
   'Dyslexia is a neurodivergent condition that affects how the brain processes written text. Adjusting typographic controls, letter spacing, and line focus significantly improves readability and comprehension. When line width is adjusted between 45 and 65 characters, it reduces visual crowding and prevents readers from losing their place across lines.';
 
+// Pure composition of a page's displayed text for the given mode + decisions,
+// defined at module scope so initial state and callbacks share it cleanly.
+function composePageText(
+  doc: DocumentExtractResponse,
+  pageIdx: number,
+  mode: 'assisted' | 'literal',
+  decisions: Record<number, SpanDecision>,
+): string {
+  const PAGE_JOIN_LEN = 2; // "\n\n"
+  let cursor = 0;
+  let rangeStart = -1;
+  let rangeEnd = -1;
+  let activePage: DocumentExtractResponse['pages'][number] | null = null;
+  doc.pages.forEach((page, idx) => {
+    const start = cursor;
+    const end = start + page.text.length;
+    cursor = end + (idx < doc.pages.length - 1 ? PAGE_JOIN_LEN : 0);
+    if (idx === pageIdx) {
+      rangeStart = start;
+      rangeEnd = end;
+      activePage = page;
+    }
+  });
+  if (!activePage) return '';
+  const page: DocumentExtractResponse['pages'][number] = activePage;
+  const entries = doc.wordSpans
+    .map((span, idx) => ({ span, idx }))
+    .filter(({ span }) => span.start >= rangeStart && span.end <= rangeEnd)
+    .sort((a, b) => a.span.start - b.span.start);
+
+  if (mode === 'literal' && typeof page.rawText === 'string' && page.rawText.length > 0) {
+    return page.rawText;
+  }
+
+  let out = '';
+  let cur = 0;
+  for (const { span, idx } of entries) {
+    const rs = span.start - rangeStart;
+    const re = span.end - rangeStart;
+    if (rs < cur || rs < 0 || re > page.text.length) continue;
+    let word: string;
+    if (mode === 'literal') {
+      word = span.literalText;
+    } else {
+      word = (decisions[idx] ?? 'unreviewed') === 'reverted' ? span.literalText : span.reconstructedText;
+    }
+    out += page.text.slice(cur, rs) + word;
+    cur = re;
+  }
+  return out + page.text.slice(cur);
+}
+
 export function PlaygroundPage() {
   const location = useLocation();
   const navigate = useNavigate();
-  const navState = location.state as {
-    importedText?: string;
-    fileName?: string;
-    importId?: number;
-  } | null;
+  const navState = location.state as ReaderImportState | null;
   const initialImportedText =
     navState?.importedText && navState.importedText.trim().length > 0
       ? navState.importedText
       : null;
 
-  const [profile, setProfile] = useState<ReadingProfile>(DEFAULT_PROFILE);
+  const { profile, setProfile } = useProfile();
   const [syllableSplit, setSyllableSplit] = useState<boolean>(false);
   const [presets, setPresets] = useState<PresetSummary[]>(OFFLINE_PRESETS);
   const [selectedPresetName, setSelectedPresetName] = useState<string>(
@@ -103,16 +158,37 @@ export function PlaygroundPage() {
   );
   const [shareCodeInput, setShareCodeInput] = useState<string>('');
   const [generatedShareCode, setGeneratedShareCode] = useState<string>('');
-  const [sampleText, setSampleText] = useState<string>(
-    () => initialImportedText ?? DEFAULT_SAMPLE_TEXT,
+
+  // Structured extraction document handed over from the Upload Studio.
+  const [importedDoc, setImportedDoc] = useState<DocumentExtractResponse | null>(
+    navState?.extractionResult ?? null,
   );
+  const [docSpanDecisions, setDocSpanDecisions] = useState<Record<number, SpanDecision>>(
+    navState?.spanDecisions ?? {},
+  );
+  const [docViewMode, setDocViewMode] = useState<'assisted' | 'literal'>(
+    navState?.viewMode ?? 'assisted',
+  );
+  const [docPageIdx, setDocPageIdx] = useState<number>(navState?.activePage ?? 0);
+
+  const [sampleText, setSampleText] = useState<string>(() => {
+    if (navState?.extractionResult) {
+      return composePageText(
+        navState.extractionResult,
+        navState.activePage ?? 0,
+        navState.viewMode ?? 'assisted',
+        navState.spanDecisions ?? {},
+      );
+    }
+    return initialImportedText ?? DEFAULT_SAMPLE_TEXT;
+  });
 
   // Audio & Karaoke TTS State
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [activeWordIndex, setActiveWordIndex] = useState<number | null>(null);
   const [selectedWord, setSelectedWord] = useState<string | null>(null);
   const [studyMetrics, setStudyMetrics] = useState<UsabilityStudyMetrics>(() =>
-    loadStudyMetrics(DEFAULT_PROFILE, false),
+    loadStudyMetrics(profile, false),
   );
   const lastSpokenTextRef = useRef<string>('');
   const playbackStartedAtMsRef = useRef<number | null>(null);
@@ -269,7 +345,7 @@ export function PlaygroundPage() {
     return () => {
       active = false;
     };
-  }, [isAuthenticated, token]);
+  }, [isAuthenticated, token, setProfile]);
 
   useEffect(() => {
     let active = true;
@@ -308,16 +384,74 @@ export function PlaygroundPage() {
 
   const themePalette = COLOR_THEME_PALETTES[profile.theme];
 
-  const getFontFamilyCSS = (font: FontFamily): string => {
-    switch (font) {
-      case 'OpenDyslexic':
-        return '"OpenDyslexic", "OpenDyslexicRegular", sans-serif';
-      case 'Lexend':
-        return '"Lexend", sans-serif';
-      case 'Atkinson Hyperlegible':
-      default:
-        return '"Atkinson Hyperlegible", sans-serif';
-    }
+  // ---- Imported structured document (from Upload Studio) ----
+  const PAGE_JOIN = '\n\n';
+
+  const docPageRanges = useMemo(() => {
+    if (!importedDoc) return [];
+    let cursor = 0;
+    return importedDoc.pages.map((page, idx) => {
+      const start = cursor;
+      const end = start + page.text.length;
+      cursor = end + (idx < importedDoc.pages.length - 1 ? PAGE_JOIN.length : 0);
+      return { page, start, end };
+    });
+  }, [importedDoc]);
+
+  const docCurrentRange = docPageRanges[docPageIdx] ?? null;
+
+  const docCurrentSpans = useMemo(() => {
+    if (!importedDoc || !docCurrentRange) return [];
+    return importedDoc.wordSpans
+      .map((span, idx) => ({ span, idx }))
+      .filter(({ span }) => span.start >= docCurrentRange.start && span.end <= docCurrentRange.end);
+  }, [importedDoc, docCurrentRange]);
+
+  const docReviewableSpans = useMemo(
+    () =>
+      docCurrentSpans.filter(
+        ({ span }) =>
+          span.literalText !== span.reconstructedText || span.correctionKind !== 'NONE',
+      ),
+    [docCurrentSpans],
+  );
+
+  const setAllDocDecisions = (decision: SpanDecision) => {
+    if (!importedDoc) return;
+    const next = { ...docSpanDecisions };
+    for (const { idx } of docReviewableSpans) next[idx] = decision;
+    setDocSpanDecisions(next);
+    clearPlayback();
+    setSampleText(composePageText(importedDoc, docPageIdx, docViewMode, next));
+    setStatusMessage(
+      decision === 'accepted'
+        ? 'Using every suggested reading on this page.'
+        : 'Keeping the literal transcription on this page.',
+    );
+  };
+
+  const handleDocViewMode = (mode: 'assisted' | 'literal') => {
+    if (!importedDoc) return;
+    setDocViewMode(mode);
+    clearPlayback();
+    setSampleText(composePageText(importedDoc, docPageIdx, mode, docSpanDecisions));
+    setStatusMessage(mode === 'assisted' ? 'Assisted reading mode.' : 'Literal transcription mode.');
+  };
+
+  const closeImportedDoc = () => {
+    setImportedDoc(null);
+    clearPlayback();
+    setStatusMessage('Closed imported document. Showing editable sample text.');
+    setSampleText(DEFAULT_SAMPLE_TEXT);
+  };
+
+  const handleDocPageChange = (nextIdx: number) => {
+    if (!importedDoc) return;
+    const bounded = Math.max(0, Math.min(importedDoc.pages.length - 1, nextIdx));
+    clearPlayback();
+    setDocPageIdx(bounded);
+    setSampleText(composePageText(importedDoc, bounded, docViewMode, docSpanDecisions));
+    setStatusMessage(`Page ${bounded + 1} of ${importedDoc.pages.length}.`);
   };
 
   const handleCloudTtsPreview = async () => {
@@ -669,12 +803,12 @@ export function PlaygroundPage() {
         padding: '24px',
         maxWidth: '1240px',
         margin: '0 auto',
-        fontFamily: 'system-ui, sans-serif',
+        fontFamily: getFontFamilyCSS(profile.fontFamily),
         textAlign: 'left',
-        color: '#0F172A',
+        color: themePalette.text,
       }}
     >
-      <h1 style={{ marginTop: 0, marginBottom: '14px', color: '#0F172A' }}>
+      <h1 style={{ marginTop: 0, marginBottom: '14px', color: themePalette.text }}>
         Dyslexia Reading Playground
       </h1>
 
@@ -695,9 +829,9 @@ export function PlaygroundPage() {
           style={{
             padding: '9px 10px',
             borderRadius: '6px',
-            border: '1px solid #CBD5E1',
-            backgroundColor: '#FFFFFF',
-            color: '#0F172A',
+            border: `1px solid ${themePalette.border}`,
+            backgroundColor: themePalette.surfaceElevated,
+            color: themePalette.text,
             fontSize: '14px',
           }}
         >
@@ -750,9 +884,9 @@ export function PlaygroundPage() {
           style={{
             padding: '9px 10px',
             borderRadius: '6px',
-            border: '1px solid #CBD5E1',
-            backgroundColor: '#FFFFFF',
-            color: '#0F172A',
+            border: `1px solid ${themePalette.border}`,
+            backgroundColor: themePalette.surfaceElevated,
+            color: themePalette.text,
             width: '225px',
             textTransform: 'uppercase',
             fontSize: '14px',
@@ -813,6 +947,9 @@ export function PlaygroundPage() {
           type="button"
           onClick={() => void handleCloudTtsPreview()}
           style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '8px',
             padding: '10px 14px',
             fontWeight: 700,
             cursor: 'pointer',
@@ -822,6 +959,7 @@ export function PlaygroundPage() {
             borderRadius: '6px',
           }}
         >
+          <Icon name={isPlaying ? 'stop' : 'read'} size={18} />
           {isPlaying ? 'Stop TTS' : 'Cloud TTS Preview'}
         </button>
       </div>
@@ -888,8 +1026,185 @@ export function PlaygroundPage() {
             gap: '16px',
           }}
         >
+          {importedDoc && docCurrentRange && (
+            <div
+              aria-label="Imported document controls"
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: '12px',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '12px 14px',
+                borderRadius: '10px',
+                border: `1px solid ${themePalette.border}`,
+                backgroundColor: themePalette.surface,
+                color: themePalette.text,
+              }}
+            >
+              <div
+                role="radiogroup"
+                aria-label="Reading mode"
+                style={{
+                  display: 'inline-flex',
+                  borderRadius: '8px',
+                  border: `1px solid ${themePalette.border}`,
+                  overflow: 'hidden',
+                }}
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={docViewMode === 'assisted'}
+                  onClick={() => handleDocViewMode('assisted')}
+                  style={{
+                    padding: '8px 14px',
+                    border: 'none',
+                    backgroundColor: docViewMode === 'assisted' ? themePalette.focus : 'transparent',
+                    color: docViewMode === 'assisted' ? themePalette.onFocus : themePalette.text,
+                    fontWeight: 700,
+                    fontSize: '15px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Assisted
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={docViewMode === 'literal'}
+                  onClick={() => handleDocViewMode('literal')}
+                  style={{
+                    padding: '8px 14px',
+                    border: 'none',
+                    backgroundColor: docViewMode === 'literal' ? themePalette.focus : 'transparent',
+                    color: docViewMode === 'literal' ? themePalette.onFocus : themePalette.text,
+                    fontWeight: 700,
+                    fontSize: '15px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Literal
+                </button>
+              </div>
+
+              {importedDoc.pages.length > 1 ? (
+                <nav
+                  aria-label="Document pages"
+                  style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}
+                >
+                  <button
+                    type="button"
+                    disabled={docPageIdx === 0}
+                    onClick={() => handleDocPageChange(docPageIdx - 1)}
+                    style={{
+                      padding: '7px 12px',
+                      borderRadius: '8px',
+                      border: `1px solid ${themePalette.border}`,
+                      backgroundColor: themePalette.surfaceElevated,
+                      color: docPageIdx === 0 ? themePalette.mutedText : themePalette.text,
+                      fontWeight: 600,
+                      fontSize: '15px',
+                      cursor: docPageIdx === 0 ? 'not-allowed' : 'pointer',
+                      opacity: docPageIdx === 0 ? 0.6 : 1,
+                    }}
+                  >
+                    &lt; Previous
+                  </button>
+                  <span style={{ fontSize: '15px', fontWeight: 600 }}>
+                    Page {docPageIdx + 1} of {importedDoc.pages.length}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={docPageIdx >= importedDoc.pages.length - 1}
+                    onClick={() => handleDocPageChange(docPageIdx + 1)}
+                    style={{
+                      padding: '7px 12px',
+                      borderRadius: '8px',
+                      border: `1px solid ${themePalette.border}`,
+                      backgroundColor: themePalette.surfaceElevated,
+                      color:
+                        docPageIdx >= importedDoc.pages.length - 1
+                          ? themePalette.mutedText
+                          : themePalette.text,
+                      fontWeight: 600,
+                      fontSize: '15px',
+                      cursor:
+                        docPageIdx >= importedDoc.pages.length - 1 ? 'not-allowed' : 'pointer',
+                      opacity: docPageIdx >= importedDoc.pages.length - 1 ? 0.6 : 1,
+                    }}
+                  >
+                    Next &gt;
+                  </button>
+                </nav>
+              ) : (
+                <span style={{ fontSize: '15px', fontWeight: 600 }}>Page 1 of 1</span>
+              )}
+
+              <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', width: '100%' }}>
+                {docViewMode === 'assisted' && docReviewableSpans.length > 0 && (
+                  <>
+                    <span style={{ fontSize: '15px', color: themePalette.mutedText }}>
+                      {docReviewableSpans.length} suggestion
+                      {docReviewableSpans.length === 1 ? '' : 's'} on this page
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setAllDocDecisions('accepted')}
+                      style={{
+                        padding: '6px 10px',
+                        borderRadius: '8px',
+                        border: `1px solid ${themePalette.focus}`,
+                        backgroundColor: themePalette.surfaceElevated,
+                        color: themePalette.text,
+                        fontSize: '14px',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Use all suggested
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAllDocDecisions('reverted')}
+                      style={{
+                        padding: '6px 10px',
+                        borderRadius: '8px',
+                        border: `1px solid ${themePalette.border}`,
+                        backgroundColor: themePalette.surfaceElevated,
+                        color: themePalette.text,
+                        fontSize: '14px',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Keep all literal
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={closeImportedDoc}
+                  style={{
+                    marginLeft: 'auto',
+                    padding: '6px 10px',
+                    borderRadius: '8px',
+                    border: `1px solid ${themePalette.border}`,
+                    backgroundColor: themePalette.surfaceElevated,
+                    color: themePalette.text,
+                    fontSize: '14px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Close document
+                </button>
+              </div>
+            </div>
+          )}
+
           <div>
-            <label htmlFor="sample-text-input" style={{ color: '#0F172A', fontSize: '14px' }}>
+            <label htmlFor="sample-text-input" style={{ color: themePalette.text, fontSize: '14px' }}>
               <b>Sample Text (Edit or paste custom text):</b>
             </label>
             <textarea
@@ -906,9 +1221,9 @@ export function PlaygroundPage() {
                 marginTop: '8px',
                 fontSize: '14px',
                 borderRadius: '6px',
-                border: '1px solid #CBD5E1',
-                backgroundColor: '#FFFFFF',
-                color: '#0F172A',
+                border: `1px solid ${themePalette.border}`,
+                backgroundColor: themePalette.surfaceElevated,
+                color: themePalette.text,
                 boxSizing: 'border-box',
               }}
             />
@@ -990,19 +1305,19 @@ export function PlaygroundPage() {
                 gap: '10px',
                 padding: '12px 16px',
                 borderRadius: '8px',
-                border: '1px solid #CBD5E1',
-                backgroundColor: '#F8FAFC',
-                color: '#0F172A',
+                border: `1px solid ${themePalette.border}`,
+                backgroundColor: themePalette.surface,
+                color: themePalette.text,
               }}
             >
               <div>
-                <span style={{ fontSize: '12px', fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>
+                <span style={{ fontSize: '12px', fontWeight: 700, color: themePalette.mutedText, textTransform: 'uppercase' }}>
                   Syllable Breakdown:{' '}
                 </span>
                 <strong style={{ fontSize: '18px', letterSpacing: '0.04em', color: '#1E3A8A' }}>
                   {splitWordSyllables(selectedWord).join(' · ')}
                 </strong>
-                <span style={{ marginLeft: '10px', fontSize: '13px', color: '#475569' }}>
+                <span style={{ marginLeft: '10px', fontSize: '13px', color: themePalette.mutedText }}>
                   ({splitWordSyllables(selectedWord).length} syllable
                   {splitWordSyllables(selectedWord).length === 1 ? '' : 's'}, {Array.from(selectedWord).length} chars)
                 </span>
@@ -1012,6 +1327,9 @@ export function PlaygroundPage() {
                   type="button"
                   onClick={() => handleSpeakSelectedWord(selectedWord)}
                   style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
                     padding: '6px 12px',
                     borderRadius: '6px',
                     border: 'none',
@@ -1022,6 +1340,7 @@ export function PlaygroundPage() {
                     cursor: 'pointer',
                   }}
                 >
+                  <Icon name="voice" size={16} />
                   Speak Word
                 </button>
                 <button
@@ -1030,9 +1349,9 @@ export function PlaygroundPage() {
                   style={{
                     padding: '6px 10px',
                     borderRadius: '6px',
-                    border: '1px solid #CBD5E1',
-                    backgroundColor: '#FFFFFF',
-                    color: '#334155',
+                    border: `1px solid ${themePalette.border}`,
+                    backgroundColor: themePalette.surfaceElevated,
+                    color: themePalette.text,
                     fontWeight: 600,
                     fontSize: '13px',
                     cursor: 'pointer',
@@ -1049,9 +1368,9 @@ export function PlaygroundPage() {
             style={{
               padding: '14px 16px',
               borderRadius: '8px',
-              border: '1px solid #CBD5E1',
-              backgroundColor: '#FFFFFF',
-              color: '#0F172A',
+              border: `1px solid ${themePalette.border}`,
+              backgroundColor: themePalette.surfaceElevated,
+              color: themePalette.text,
               fontSize: '13px',
             }}
           >
@@ -1100,7 +1419,7 @@ export function PlaygroundPage() {
                     style={{
                       padding: '5px 10px',
                       borderRadius: '6px',
-                      border: '1px solid #155EEF',
+                      border: `1px solid ${themePalette.focus}`,
                       backgroundColor: '#EFF6FF',
                       color: '#1E3A8A',
                       fontWeight: 600,
@@ -1142,9 +1461,9 @@ export function PlaygroundPage() {
                     style={{
                       padding: '5px 10px',
                       borderRadius: '6px',
-                      border: '1px solid #CBD5E1',
-                      backgroundColor: '#F8FAFC',
-                      color: '#334155',
+                      border: `1px solid ${themePalette.border}`,
+                      backgroundColor: themePalette.surface,
+                      color: themePalette.text,
                       fontWeight: 600,
                       cursor: 'pointer',
                     }}
@@ -1162,7 +1481,7 @@ export function PlaygroundPage() {
                   gap: '16px',
                   flexWrap: 'wrap',
                   marginTop: '10px',
-                  color: '#334155',
+                  color: themePalette.text,
                 }}
               >
                 <span>TTS Plays: <strong>{studyMetrics.ttsPlayCount}</strong></span>

@@ -1,23 +1,30 @@
-@import url('https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400;1,700&family=Lexend:wght@300;400;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Lexend:wght@300;400;600;700&display=swap');
 @import url('https://cdn.jsdelivr.net/npm/open-dyslexic@1.0.3/open-dyslexic.css');
 
 :root {
-  --text: #1e293b;
-  --text-muted: #475569;
-  --text-h: #0f172a;
-  --bg: #f8fafc;
-  --surface: #ffffff;
-  --surface-subtle: #f1f5f9;
-  --border: #cbd5e1;
-  --border-subtle: #e2e8f0;
-  --code-bg: #f1f5f9;
+  /* Warm matte cream surfaces per DESIGN.md §3 (never stark #FFFFFF glare). */
+  --bg: #fff8e7;
+  --surface: #fff8e7;
+  --surface-subtle: #f5eedb;
+  --surface-elevated: #fffdd0;
+  --text: #1c1915;
+  --text-muted: #574e40;
+  --text-h: #1c1915;
+  --border: #c8bc9f;
+  --border-subtle: #e4dac2;
+  --code-bg: #f5eedb;
   --focus: #155eef;
 
-  --sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  --heading: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+  /* Dyslexia-friendly fonts: default to Lexend with clean sans-serif fallbacks
+     (never system-ui alone). */
+  --sans: 'Lexend', 'Atkinson Hyperlegible', 'Segoe UI', Roboto, Arial, sans-serif;
+  --heading: 'Lexend', 'Atkinson Hyperlegible', 'Segoe UI', Roboto, Arial, sans-serif;
+  --mono: 'Lexend', ui-monospace, SFMono-Regular, Consolas, monospace;
 
-  font: 16px/1.5 var(--sans);
+  /* Line-height >= 1.5 and positive letter spacing reduce visual crowding
+     (Zorzi et al. 2012, BDA style guide). */
+  font: 16px/1.6 var(--sans);
+  letter-spacing: 0.015em;
   color-scheme: light;
   color: var(--text);
   background: var(--bg);
@@ -37,6 +44,9 @@ body {
   margin: 0;
   background-color: var(--bg);
   color: var(--text);
+  font-family: var(--sans);
+  line-height: 1.6;
+  letter-spacing: 0.015em;
 }
 
 #root {
@@ -57,33 +67,51 @@ h2,
 h3 {
   font-family: var(--heading);
   color: var(--text-h);
+  /* No negative heading letter-spacing: it crowds glyphs for dyslexic readers. */
+  letter-spacing: 0.01em;
 }
 
 h1 {
   font-size: 32px;
-  line-height: 1.2;
-  letter-spacing: -0.02em;
+  line-height: 1.25;
   margin: 0 0 14px;
 }
 
 h2 {
   font-size: 20px;
-  line-height: 1.25;
+  line-height: 1.3;
   margin: 0 0 8px;
 }
 
 h3 {
   font-size: 16px;
-  line-height: 1.3;
+  line-height: 1.35;
   margin: 0 0 8px;
 }
 
 p {
   margin: 0;
+  line-height: 1.6;
 }
 
 a {
   color: #155eef;
+}
+
+/* Reading blocks stay left-aligned within a comfortable measure (Schneps 2013). */
+.reading-measure {
+  max-width: 62ch;
+  text-align: left;
+}
+
+/* BDA style guide: no italics on body or helper text. */
+body,
+p,
+span,
+label,
+small,
+li {
+  font-style: normal;
 }
 
 button,
@@ -92,6 +120,7 @@ select,
 textarea {
   font-family: inherit;
   color: inherit;
+  letter-spacing: inherit;
 }
 
 button:focus-visible,
@@ -111,6 +140,7 @@ code {
   border-radius: 4px;
   background: var(--code-bg);
   color: var(--text-h);
+  font-style: normal;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -20,6 +20,7 @@ is left untouched.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -80,13 +81,11 @@ _DYSLEXIC_RULES: tuple[tuple[str, str], ...] = (
     ("wich", "which"),      # wich -> which
     ("ment", "meant"),      # ment -> meant
     ("cert", "sert"),       # decert -> desert
-    ("de", "de"),
     # Vowel confusions (EN).
     ("i", "ie"),            # belive -> believe
     ("ie", "i"),
     ("er", "ear"),          # apperance -> appearance
     ("esh", "ish"),         # fineshed -> finished
-    ("sh", "sh"),
     # Romanian OCR / dyslexic bridges.
     ("in", "ică"),          # biserin -> biserică
     ("siler", "șilor"),     # credincisiler -> credincioșilor
@@ -105,8 +104,128 @@ _WHOLE_WORD_BRIDGES: dict[str, str] = {
     "tâmplà": "tâmplă",
 }
 
+
+# --------------------------------------------------------------------------------------
+# Lightweight phonetic index: a Double Metaphone-style key for English plus a
+# deterministic Romanian grapheme normalizer, so multi-edit phonetic spellings resolve
+# systematically against the lexicon instead of relying on hand-curated whole-word pairs.
+# --------------------------------------------------------------------------------------
+
+_DOUBLE_LETTER_RE = re.compile(r"(.)\1+")
+
+
+def _en_phonetic_key(word: str) -> str:
+    """A compact, deterministic English phonetic key (Double Metaphone-inspired).
+
+    The goal is recall, not linguistic exactness: fold the common dyslexic/OCR phonetic
+    confusions (silent letters, ``ph/gh -> f``, ``ck/c/q -> k``, ``sh/ti/ci -> x``, vowel
+    reduction, doubled-letter collapse) onto a shared key so spellings like
+    ``nolij``/``knowledge`` and ``mishraboll``/``miserable`` land in the same bucket.
+    """
+    w = word.lower()
+    # Drop silent leading clusters.
+    for prefix in ("kn", "gn", "pn", "wr", "ps"):
+        if w.startswith(prefix):
+            w = w[1:]
+            break
+    if w.startswith("x"):
+        w = "s" + w[1:]
+    if w.startswith("wh"):
+        w = "w" + w[2:]
+    # Ordered digraph/phoneme folds (longest first; fold literal 'x' before producing
+    # 'x' as the sh/ch sibilant marker so "sh" never cascades into "ks").
+    replacements = (
+        ("x", "ks"), ("dge", "j"), ("tch", "x"), ("sch", "sk"),
+        ("ph", "f"), ("gh", "f"), ("ck", "k"), ("sh", "x"),
+        ("ch", "x"), ("th", "0"), ("ti", "x"), ("ci", "x"),
+        ("ce", "se"), ("ge", "je"), ("gi", "ji"), ("wh", "w"),
+        ("qu", "kw"), ("q", "k"), ("c", "k"), ("z", "s"),
+        ("v", "f"), ("w", ""), ("h", ""), ("y", "i"),
+        ("g", "k"),
+    )
+    for src, dst in replacements:
+        w = w.replace(src, dst)
+    # Collapse doubled letters, drop vowels after the first char, keep a leading vowel.
+    w = _DOUBLE_LETTER_RE.sub(r"\1", w)
+    if not w:
+        return ""
+    head, tail = w[0], re.sub(r"[aeiou]", "", w[1:])
+    return head + tail
+
+
+_RO_PHONETIC_FOLDS = (
+    ("che", "ke"), ("chi", "ki"), (" che", "ke"), ("ghe", "ge"), ("ghi", "gi"),
+    ("ce", "ce"), ("ci", "ci"), ("ge", "ge"), ("gi", "gi"),
+    ("x", "cs"),
+)
+
+
+def _ro_phonetic_key(word: str) -> str:
+    """Deterministic Romanian phonetic key.
+
+    Normalizes the regular Romanian grapheme-to-sound rules the review calls out:
+    ``ce/ci/che/chi`` and ``ge/gi/ghe/ghi`` clusters, ``â``/``î`` (same sound) folded to a
+    single symbol, ``x -> cs``, and doubled-letter collapse. Diacritics are folded to
+    their ASCII base last so phonetic equivalence is independent of restored accents.
+    """
+    w = word.lower()
+    for src, dst in _RO_PHONETIC_FOLDS:
+        w = w.replace(src, dst)
+    # â and î denote the same vowel sound; fold both to a single marker before stripping.
+    w = w.replace("â", "î")
+    w = strip_diacritics(w)
+    w = w.replace("î", "a")  # the folded central vowel shares the 'a' bucket after strip
+    w = _DOUBLE_LETTER_RE.sub(r"\1", w)
+    return w
+
+
+def _phonetic_keys(word: str, language: DocumentLanguage) -> tuple[str, ...]:
+    if language == "ro-RO":
+        key = _ro_phonetic_key(word)
+        return (key,) if key else ()
+    if language == "bilingual-en-ro":
+        en_key = _en_phonetic_key(word)
+        ro_key = _ro_phonetic_key(word)
+        keys = [k for k in (en_key, ro_key) if k]
+        return tuple(dict.fromkeys(keys))
+    key = _en_phonetic_key(word)
+    return (key,) if key else ()
+
+
+@lru_cache(maxsize=4)
+def _phonetic_index(language: DocumentLanguage) -> dict[str, tuple[str, ...]]:
+    """Map a phonetic key to the rank-sorted lexicon words that share it.
+
+    For bilingual contexts both the EN and RO keys are indexed so a word is reachable
+    under either scheme. The index is built once per language and cached.
+    """
+    lexicon = lexicon_for(language)
+    index: dict[str, list[str]] = {}
+    if language == "ro-RO":
+        fns = (_ro_phonetic_key,)
+    elif language == "bilingual-en-ro":
+        fns = (_en_phonetic_key, _ro_phonetic_key)
+    else:
+        fns = (_en_phonetic_key,)
+    for word in lexicon:
+        for fn in fns:
+            key = fn(word)
+            if key:
+                index.setdefault(key, []).append(word)
+    return {
+        key: tuple(sorted(set(words), key=lambda w: lexicon[w]))
+        for key, words in index.items()
+    }
+
 # Vowels used for single-vowel insertion/substitution expansion.
 _EN_VOWELS = "aeiou"
+# Romanian adds the accented vowels; included when the active language covers RO so
+# diacritic/vowel slips (``cladire`` -> ``clădire``) are reachable by vowel expansion.
+_RO_VOWELS = "aeiouăâî"
+
+
+def _vowels_for(language: DocumentLanguage) -> str:
+    return _RO_VOWELS if language in ("ro-RO", "bilingual-en-ro") else _EN_VOWELS
 
 
 def _collapse_double_letters(word: str) -> set[str]:
@@ -149,12 +268,12 @@ def _apply_rules(word: str) -> set[str]:
     return out
 
 
-def _transform_candidates(word: str) -> set[str]:
+def _transform_candidates(word: str, vowels: str = _EN_VOWELS) -> set[str]:
     """Union of all single dyslexic transforms, plus a second pass for compound slips."""
     base = (
         _collapse_double_letters(word)
-        | _insert_vowels(word, _EN_VOWELS)
-        | _swap_vowels(word, _EN_VOWELS)
+        | _insert_vowels(word, vowels)
+        | _swap_vowels(word, vowels)
         | _apply_rules(word)
     )
     # A second rule pass catches candidates needing two cooperating rules
@@ -322,10 +441,23 @@ def generate_candidates(
     # 2. Dyslexic / OCR transforms that land on a real word. A rule-derived candidate is
     #    priced at the discounted rule cost (capped by its raw cost) so multi-edit slips
     #    like `infeckshos -> infectious` are not excluded by the raw-distance budget.
-    for variant in _transform_candidates(normalized):
+    for variant in _transform_candidates(normalized, _vowels_for(language)):
         if variant in lexicon:
             rule_cost = min(candidate_cost(normalized, variant), _DYSLEXIC_RULE_COST)
             _consider(variant, is_peer=False, override_cost=rule_cost)
+
+    # 2c. Phonetic index: resolve multi-edit phonetic spellings (``nolij -> knowledge``,
+    #     ``mishraboll -> miserable``) by matching on language-appropriate phonetic keys
+    #     (both EN and RO in bilingual mode), with a length guard and gentle raw-cost
+    #     tie-breaker so unrelated words in a shared phonetic bucket do not crowd top_k.
+    p_index = _phonetic_index(language)
+    for p_key in _phonetic_keys(normalized, language):
+        for match in p_index.get(p_key, ()):
+            if abs(len(match) - len(normalized)) > 4:
+                continue
+            raw_cost = candidate_cost(normalized, match)
+            phon_cost = min(raw_cost, _DYSLEXIC_RULE_COST + 0.04 * min(raw_cost, 5.0))
+            _consider(match, is_peer=False, override_cost=phon_cost)
 
     # 2b. Romanian OOV multi-diacritic restoration (e.g. invatamant -> învățământ,
     #     stiinta -> știință, constiinta -> conștiință, ecuatie -> ecuație, or legacy

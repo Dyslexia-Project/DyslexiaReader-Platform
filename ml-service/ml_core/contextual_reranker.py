@@ -29,6 +29,10 @@ MASK_TOKEN = "[MASK]"
 MAX_CANDIDATE_SUBWORDS = 4
 MAX_CONTEXT_WORDS = 20
 
+# The PLL-word-l2r tie-breaker only fires when the single-pass scores of the top-2
+# finalists are within this margin (a genuine tie); otherwise the single pass is decisive.
+_L2R_TIEBREAK_MARGIN = 0.5
+
 
 @dataclass(slots=True)
 class SlotCandidateRequest:
@@ -347,7 +351,114 @@ class OnnxMaskedLmReranker:
         for start in range(0, len(sequences), self._batch_size):
             batch = sequences[start : start + self._batch_size]
             self._run_batch(batch, results)
+
+        # Lightweight PLL-word-l2r tie-breaker. The single-pass score averages marginal
+        # masked log-probs, which systematically favours candidates that split into fewer
+        # subwords. To correct this WITHOUT the 3x-8x blow-up of running l2r for every
+        # candidate, only the top-2 finalists of each slot are re-scored, and only when
+        # they differ in subword count (so a 1-subword word and a 3-subword word compete
+        # fairly). This touches at most two candidates per slot.
+        self._apply_l2r_tiebreak(requests, results)
         return results
+
+    def _apply_l2r_tiebreak(
+        self, requests: list[SlotCandidateRequest], results: dict[int, dict[str, float]]
+    ) -> None:
+        request_by_slot = {request.slot_id: request for request in requests}
+        for slot_id, scores in results.items():
+            if len(scores) < 2:
+                continue
+            ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)
+            (top_word, top_score), (second_word, second_score) = ranked[0], ranked[1]
+            # Only a genuine tie needs breaking: skip when the finalists are already well
+            # separated (the single-pass score is decisive). This also keeps the tie-break
+            # from firing on clearly-ranked slots and inflating the forward-pass count.
+            if top_score - second_score > _L2R_TIEBREAK_MARGIN:
+                continue
+            request = request_by_slot.get(slot_id)
+            if request is None:
+                continue
+            subwords = self._subwords_for(request.candidates)
+            top_ids = subwords.get(top_word)
+            second_ids = subwords.get(second_word)
+            if top_ids is None or second_ids is None:
+                continue
+            # Only break the tie when the two finalists differ in subword count.
+            if len(top_ids) == len(second_ids):
+                continue
+            left_ids = self._trim_context(request.left_context, keep_right=True)
+            right_ids = self._trim_context(request.right_context, keep_right=False)
+            for word, ids in ((top_word, top_ids), (second_word, second_ids)):
+                l2r = self._pll_word_l2r(left_ids, right_ids, ids)
+                if l2r is not None:
+                    scores[word] = l2r
+
+    def _subwords_for(self, candidates: list[str]) -> dict[str, list[int]]:
+        """Map each scoreable candidate to its subword ids (same filter as scoring)."""
+        mapping: dict[str, list[int]] = {}
+        for mask_count, group in self._group_candidates(candidates).items():
+            for candidate, subword_ids in group:
+                mapping[candidate] = subword_ids
+            _ = mask_count
+        return mapping
+
+    def _pll_word_l2r(
+        self, left_ids: list[int], right_ids: list[int], subword_ids: list[int]
+    ) -> float | None:
+        """Left-to-right pseudo-log-likelihood for one candidate word.
+
+        Reveals the candidate's subwords one at a time from the left: subword ``i`` is
+        scored with subwords ``0..i-1`` filled in and ``i..k-1`` still masked, then its
+        gold id is placed before scoring the next. The returned value is the mean per-
+        subword log-prob, directly comparable to the single-pass score. Uses ``k`` forward
+        passes for a ``k``-subword word; called only for the two finalists of a tie slot.
+        """
+        k = len(subword_ids)
+        if k == 0:
+            return None
+        total = 0.0
+        for i in range(k):
+            revealed = subword_ids[:i]
+            masked = [self._tokenizer.mask_id] * (k - i)
+            body = (
+                [self._tokenizer.cls_id]
+                + left_ids
+                + revealed
+                + masked
+                + right_ids
+                + [self._tokenizer.sep_id]
+            )
+            if len(body) > self._max_seq_len:
+                body, positions = self._truncate_around_mask(
+                    left_ids + revealed, right_ids, k - i
+                )
+                target_pos = positions[0]
+            else:
+                target_pos = 1 + len(left_ids) + i
+            logits = self._forward_single(body)
+            if logits is None:
+                return None
+            log_probs = _log_softmax(logits[target_pos])
+            total += float(log_probs[subword_ids[i]])
+        return total / k
+
+    def _forward_single(self, input_ids: list[int]) -> np.ndarray | None:
+        """Run one sequence through the model, returning [seq_len, vocab] logits."""
+        length = len(input_ids)
+        ids = np.array([input_ids], dtype=np.int64)
+        attention = np.ones((1, length), dtype=np.int64)
+        feeds = {"input_ids": ids, "attention_mask": attention}
+        if self._uses_mask_positions:
+            # mask_positions is a required input; pass every position so the model returns
+            # per-position logits (the gathered variant returns len==seq here).
+            feeds["mask_positions"] = np.arange(length, dtype=np.int64)[None]
+        try:
+            logits = self._session.run(
+                None, {name: feeds[name] for name in self._input_names}
+            )[0]
+        except Exception:  # pragma: no cover - defensive; tie-break is best-effort
+            return None
+        return logits[0]
 
     def _truncate_around_mask(
         self, left_ids: list[int], right_ids: list[int], mask_count: int
