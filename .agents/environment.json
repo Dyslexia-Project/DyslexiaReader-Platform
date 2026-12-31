@@ -1,0 +1,3 @@
+{
+  "install": "chmod +x backend/gradlew scripts/test-ml.sh && (cd frontend && npm ci) && (python3 -m pip install --user --quiet jsonschema==4.26.0 uv==0.9.21 || python3 -m pip install --break-system-packages --quiet jsonschema==4.26.0 uv==0.9.21 || true) && (cd ml-service && ($HOME/.local/bin/uv sync --frozen --extra dev || uv sync --frozen --extra dev || true))"
+}
