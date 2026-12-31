@@ -19,7 +19,7 @@ dependencies = [
 [project.optional-dependencies]
 trocr = [
     "torch>=2.4.0,<3.0.0",
-    "transformers>=4.45.0,<5.0.0",
+    "transformers>=4.45.0,<6.0.0",
     "tokenizers>=0.20.0,<2.0.0",
     "optimum>=2.0.0,<3.0.0",
     "optimum-onnx>=0.1.0,<1.0.0",
@@ -30,7 +30,7 @@ train = [
     "datasets>=3.0.0,<4.0.0",
     "jiwer>=3.0.4,<5.0.0",
     "scipy>=1.14.0,<2.0.0",
-    "transformers>=4.45.0,<5.0.0",
+    "transformers>=4.45.0,<6.0.0",
     "optimum>=2.0.0,<3.0.0",
     "optimum-onnx>=0.1.0,<1.0.0",
 ]
